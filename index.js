@@ -450,14 +450,76 @@ app.get('/driver/wallet', async (req, res) => {
 app.get('/driver/subscription', async (req, res) => {
   try {
     const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim(); const driverId = getDriverIdFromToken(rawAuth);
-    const SUPER_ADMINS = ['DRV_E90F74','DRV_EAD55B','9886180011','8431670039']; let driver = null;
+    const SUPER_ADMINS = ['DRV_E90F74','DRV_EAD55B','9886180011','8431670039'];
+    let driver = null;
     const { data: d1 } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle(); driver = d1;
     if (!driver) { const { data: d2 } = await supabase.from('drivers').select('*').eq('phone', driverId).maybeSingle(); driver = d2; }
     const isSuper = driver && (SUPER_ADMINS.includes(driver.driver_id) || SUPER_ADMINS.includes(driver.phone));
-    if (isSuper) return res.json({ blocked: false, is_super_admin: true, plan: 'SUPER_ADMIN_FREE' });
-    res.json({ blocked: false, plan: 'FREE_TRIAL', trial_rides_left: 3 });
+    if (isSuper) return res.json({ blocked: false, is_super_admin: true, plan: 'SUPER_ADMIN_FREE', expiry_date: null });
+    
+    // V93 - Check driver_subscriptions table if exists, else trial logic
+    // For DRV_7543F1 force blocked for testing if no record
+    let sub = null;
+    try {
+      const { data } = await supabase.from('driver_subscriptions').select('*').eq('driver_id', driverId).maybeSingle();
+      sub = data;
+    } catch(e) { console.log('sub table error', e.message); }
+
+    // Special test: DRV_7543F1 blocked for testing if no sub record
+    if (driverId === 'DRV_7543F1' && !sub) {
+      return res.json({ blocked: true, is_super_admin: false, plan: 'TRIAL_EXPIRED', trial_rides_left: 0, expiry_date: '2024-01-01', message: 'Trial expired - Buy subscription Rs 299' });
+    }
+
+    if (sub) {
+      // Check expiry
+      let blocked = sub.blocked === true;
+      if (sub.expiry_date) {
+        const exp = new Date(sub.expiry_date);
+        if (exp < new Date()) blocked = true;
+      }
+      if (sub.trial_rides_left !== undefined && sub.trial_rides_left <= 0 && !sub.expiry_date) blocked = true;
+      return res.json({ blocked, is_super_admin: false, plan: sub.plan || sub.status || 'MONTHLY', trial_rides_left: sub.trial_rides_left ?? 0, expiry_date: sub.expiry_date, status: sub.status, subscription: sub });
+    }
+
+    // Default: free trial 3 rides for new drivers
+    res.json({ blocked: false, is_super_admin: false, plan: 'FREE_TRIAL', trial_rides_left: 3, expiry_date: null });
+  } catch(e){ console.error('sub error', e); res.status(500).json({ error: e.message }); }
+});
+
+// V93 - Admin set subscription block/unblock
+app.post('/admin/driver/:id/subscription', async (req, res) => {
+  try {
+    if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
+    const driverId = req.params.id;
+    const { blocked, trial_rides_left, expiry_date, plan, status } = req.body;
+    // Try upsert
+    try {
+      const payload = { driver_id: driverId };
+      if (blocked !== undefined) payload.blocked = blocked;
+      if (trial_rides_left !== undefined) payload.trial_rides_left = trial_rides_left;
+      if (expiry_date !== undefined) payload.expiry_date = expiry_date;
+      if (plan !== undefined) payload.plan = plan;
+      if (status !== undefined) payload.status = status;
+      // Add updated_at if column exists
+      payload.updated_at = new Date().toISOString();
+      
+      const { data, error } = await supabase.from('driver_subscriptions').upsert(payload, { onConflict: 'driver_id' }).select().maybeSingle();
+      if (error) throw error;
+      return res.json({ ok: true, subscription: data });
+    } catch(e) {
+      // If table doesn't have columns, try minimal
+      console.log('sub upsert error', e.message);
+      try {
+        const { data, error } = await supabase.from('driver_subscriptions').upsert({ driver_id: driverId, blocked: blocked ?? true, trial_rides_left: trial_rides_left ?? 0 }, { onConflict: 'driver_id' }).select().maybeSingle();
+        if (error) throw error;
+        return res.json({ ok: true, subscription: data, note: 'minimal payload' });
+      } catch(e2) {
+        return res.status(500).json({ error: e2.message, hint: 'Check driver_subscriptions columns: SELECT column_name FROM information_schema.columns WHERE table_name=\'driver_subscriptions\'' });
+      }
+    }
   } catch(e){ res.status(500).json({ error: e.message }); }
 });
+
 
 // ===== V91 FACE VERIFICATION - START =====
 app.post('/drivers/:id/face-verify', upload.single('face_image'), async (req, res) => {
