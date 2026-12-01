@@ -554,32 +554,6 @@ app.get('/drivers/:id/face-verify/status', async (req, res) => {
 
 
 
-
-app.get('/driver/me', async (req,res)=>{
-  try{
-    const rawAuth = (req.headers.authorization||'').replace('Bearer ','').trim();
-    let driverId = null;
-    try{ driverId = getDriverIdFromToken(rawAuth); }catch(_){}
-    if(!driverId) driverId = req.query.driver_id || req.query.driverId;
-    if(!driverId) return res.status(401).json({error:'No driver'});
-    let driver = null;
-    if(supabase){
-      const {data:d1} = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle();
-      driver = d1;
-      if(!driver){
-        const {data:d2} = await supabase.from('drivers').select('*').eq('phone', driverId).maybeSingle();
-        driver = d2;
-      }
-      if(driver){
-        const {data:docs} = await supabase.from('driver_documents').select('*').eq('driver_id', driver.driver_id);
-        return res.json({driver_id: driver.driver_id, driver: driver, documents: docs || [], ok:true});
-      }
-    }
-    return res.json({driver_id: driverId, driver: null, documents: [], ok:true});
-  }catch(e){ res.status(500).json({error:e.message}); }
-});
-
-
 app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V91 FACE VERIFY + GOVT + RATING + DRIVER/ME + PUBLIC BUCKET', supabase: !!supabase, timestamp: new Date().toISOString() }); });
 app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V91 FACE VERIFY + GOVT + RATING', admin:'/admin', login:'/driver/login' }));
 
@@ -591,13 +565,13 @@ try {
     supabaseClient = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_KEY);
   }
 } catch(e) {}
+let mem = { docs: {} };
 function parseDateSafe(s){ if(!s) return null; try{ if(/^\d{4}-\d{2}-\d{2}/.test(s)) return new Date(s); const p=s.split(/[-\/]/); if(p.length==3){ if(p[0].length==4) return new Date(p[0]+'-'+p[1]+'-'+p[2]); return new Date(p[2]+'-'+p[1]+'-'+p[0]); } return new Date(s);}catch(e){return null;} }
 function isDLValidCheck(ex){ const e=parseDateSafe(ex); if(!e) return {valid:false,reason:'Invalid date',expiry:null}; const t=new Date(); t.setHours(0,0,0,0); const v=e>t; return {valid:v,expiry:e?e.toISOString().split('T')[0]:null,reason:v?'Valid till '+e.toDateString():'Expired on '+e.toDateString()}; }
 function isRCValidCheck(vn,rd){ const c1=(vn||'').replace(/\s/g,'').toUpperCase(); const c2=(rd.registrationNo||rd.vehicle_number||vn||'').replace(/\s/g,'').toUpperCase(); const m=c1===c2||c2.includes(c1)||c1.includes(c2); return {valid:m,reason:m?'Vehicle '+c1+' matched':'Mismatch '+c1+' vs '+c2}; }
 function isAadhaarValidCheck(a){ const c=(a||'').replace(/\s/g,''); if(!/^\d{12}$/.test(c)) return {valid:false,reason:'12 digits required'}; if(/^(.)\1{11}$/.test(c)) return {valid:false,reason:'All same digits'}; return {valid:true,reason:'12 digits valid'}; }
-let mem = { docs: {} };
 function getMemDocs(id){ if(!mem.docs[id]) mem.docs[id]={}; return mem.docs[id]; }
-app.get('/drivers/:driverId/verification-status', async(req,res)=>{ try{ const {driverId}=req.params; let docs=[]; if(supabaseClient){ const {data}=await supabaseClient.from('driver_documents').select('*').eq('driver_id',driverId); if(data) docs=data; } const dl=docs.find(d=>d.doc_type==='DL'); const rc=docs.find(d=>d.doc_type==='RC'); const ad=docs.find(d=>d.doc_type==='AADHAAR'); const gv=docs.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,driver_id:driverId,govt_verified:gv,docs:{DL:{status:dl?.status||'DOCS_PENDING',expiry:dl?.expiry_date,verified:dl?.status==='APPROVED'},RC:{status:rc?.status||'DOCS_PENDING',verified:rc?.status==='APPROVED'},AADHAAR:{status:ad?.status||'DOCS_PENDING',verified:ad?.status==='APPROVED'}},all_docs:docs,can_go_online:gv}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
+app.get('/drivers/:driverId/verification-status', async(req,res)=>{ try{ const {driverId}=req.params; let docs=[]; if(supabaseClient){ const {data}=await supabaseClient.from('driver_documents').select('*').eq('driver_id',driverId).in('doc_type',['DL','RC','AADHAAR']); if(data) docs=data; } else docs=Object.values(getMemDocs(driverId)); const dl=docs.find(d=>d.doc_type==='DL'); const rc=docs.find(d=>d.doc_type==='RC'); const ad=docs.find(d=>d.doc_type==='AADHAAR'); const gv=docs.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,driver_id:driverId,govt_verified:gv,docs:{DL:{status:dl?.status||'DOCS_PENDING',expiry:dl?.expiry_date,verified:dl?.status==='APPROVED'},RC:{status:rc?.status||'DOCS_PENDING',verified:rc?.status==='APPROVED'},AADHAAR:{status:ad?.status||'DOCS_PENDING',verified:ad?.status==='APPROVED'}},all_docs:docs,can_go_online:gv});
 app.get('/admin/driver/:driverId/docs', async (req, res) => {
   try {
     const { driverId } = req.params;
@@ -622,14 +596,14 @@ app.post('/admin/drivers/:driverId/verify-doc', async(req,res)=>{ try{ const {dr
 
 
 
-// ========== V92.8 MERGE FIX - front/back docs ==========
+
 app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
   try {
     const file = req.file;
     const docType = (req.body.doc_type || req.body.docType || 'UNKNOWN').toUpperCase();
     const driverId = req.body.driver_id || req.body.driverId || 'UNKNOWN';
     console.log("upload-any", driverId, docType, file ? file.size : 'no file');
-    if (!file) return res.status(400).json({ ok: false, error: "No file - send as field 'file'" });
+    if (!file) return res.status(400).json({ ok: false, error: "No file" });
     const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
     const ext = (file.originalname?.split('.').pop() || 'jpg').toLowerCase();
     const fileName = `${driverId}/${docType}/${Date.now()}.${ext}`;
@@ -639,90 +613,46 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
       try {
         const { error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: file.mimetype || 'image/jpeg', upsert: true });
         if (upErr) {
-          console.log("upload-any bucket error", upErr.message, " - code", upErr.code, " - trying fallback");
-          if (upErr.message && upErr.message.includes('Bucket not found')) {
-            try {
-              // Try to create bucket
-              await supabase.storage.createBucket(bucket, { public: true });
-              console.log("Created bucket", bucket);
-              const { error: upErr2 } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: file.mimetype || 'image/jpeg', upsert: true });
-              if (!upErr2) {
-                const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
-                publicUrl = urlData.publicUrl;
-                uploadOk = true;
-              } else {
-                publicUrl = `local://${fileName}`;
-              }
-            } catch(bucketCreateErr){
-              console.log("Bucket create failed", bucketCreateErr.message);
-              publicUrl = `local://${fileName}`;
-            }
-          } else {
-            publicUrl = `local://${fileName}`;
-          }
+          console.log("upload-any bucket error", upErr.message);
+          publicUrl = `local://${fileName}`;
         } else {
           const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
           publicUrl = urlData.publicUrl;
           uploadOk = true;
         }
-        try {
-          // For front/back docs, allow any doc_type - DL_FRONT, DL_BACK etc
-          console.log("Upserting doc", driverId, docType, "url", publicUrl);
-          const { error: dbErr } = await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
-          if (dbErr) {
-            console.log("upload-any db upsert error", dbErr.message, "code", dbErr.code, "trying without conflict");
-            // Try insert without conflict handling
-            await supabase.from('driver_documents').insert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString() });
-          }
-          console.log("upload-any upsert ok for", driverId, docType);
-        } catch(dbErr){
-          console.log("upload-any db error", dbErr.message);
-        }
-      } catch(sErr){
-        console.log("upload-any supabase error", sErr.message);
+        await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+        console.log("upload-any upsert ok", driverId, docType);
+      } catch(e){
+        console.log("upload-any db error", e.message);
         publicUrl = `local://${fileName}`;
       }
-    } else {
-      console.log("upload-any no supabase, using mem");
-      publicUrl = `local://${fileName}`;
-      if (!global.memDocs) global.memDocs = {};
-      if (!global.memDocs[driverId]) global.memDocs[driverId] = {};
-      global.memDocs[driverId][docType] = { driver_id: driverId, doc_type: docType, file_url: publicUrl, status: 'APPROVED' };
     }
     res.json({ ok: true, doc_type: docType, driver_id: driverId, url: publicUrl, file_url: publicUrl, status: 'APPROVED', uploadOk });
   } catch(e){ console.error("upload-any error", e); res.status(500).json({ ok: false, error: e.message }); }
 });
 
-// NEW: Dedicated selfie endpoint - no auth required, for 9886180012 fix
 app.post('/driver/:id/selfie', upload.single('file'), async (req, res) => {
   try {
     const driverId = req.params.id;
     const file = req.file || (req.files && req.files[0]);
     console.log("selfie endpoint", driverId, file ? file.size : 'no file');
-    if (!file) return res.status(400).json({ ok: false, error: "No selfie file" });
+    if (!file) return res.status(400).json({ ok: false, error: "No file" });
     const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
     const fileName = `${driverId}/SELFIE/${Date.now()}.jpg`;
     let publicUrl = fileName;
     if (supabase) {
       try {
         const { error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: 'image/jpeg', upsert: true });
-        if (upErr) {
-          console.log("selfie upload bucket error", upErr.message);
-          publicUrl = `local://${fileName}`;
-        } else {
+        if (upErr) publicUrl = `local://${fileName}`;
+        else {
           const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
           publicUrl = urlData.publicUrl;
         }
-        try {
-          await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: 'SELFIE', file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
-          await supabase.from('drivers').update({ selfie_url: publicUrl, profile_photo: publicUrl, updated_at: new Date().toISOString() }).eq('driver_id', driverId);
-        } catch(dbErr){ console.log("selfie db error", dbErr.message); }
-      } catch(sErr){ publicUrl = `local://${fileName}`; }
-    } else {
-      publicUrl = `local://${fileName}`;
+        await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: 'SELFIE', file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+      } catch(e){ publicUrl = `local://${fileName}`; }
     }
-    res.json({ ok: true, driver_id: driverId, doc_type: 'SELFIE', url: publicUrl, file_url: publicUrl, status: 'APPROVED', message: 'Selfie uploaded' });
-  } catch(e){ console.error("selfie endpoint error", e); res.status(500).json({ ok: false, error: e.message }); }
+    res.json({ ok: true, driver_id: driverId, doc_type: 'SELFIE', url: publicUrl, file_url: publicUrl, status: 'APPROVED' });
+  } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
 });
 
 app.post('/driver/docs/merge', async (req, res) => {
@@ -730,32 +660,20 @@ app.post('/driver/docs/merge', async (req, res) => {
     const { driver_id, driverId, doc_type, docType } = req.body;
     const driverIdFinal = driver_id || driverId;
     const docTypeFinal = (doc_type || docType || 'UNKNOWN').toUpperCase();
-    console.log("Merge request", driverIdFinal, docTypeFinal);
+    console.log("Merge", driverIdFinal, docTypeFinal);
     let hasFront = false, hasBack = false;
-    let frontDoc = null, backDoc = null;
     if (supabase) {
       const { data: front } = await supabase.from('driver_documents').select('*').eq('driver_id', driverIdFinal).eq('doc_type', docTypeFinal + '_FRONT').maybeSingle();
       const { data: back } = await supabase.from('driver_documents').select('*').eq('driver_id', driverIdFinal).eq('doc_type', docTypeFinal + '_BACK').maybeSingle();
-      frontDoc = front; backDoc = back;
       hasFront = !!front; hasBack = !!back;
-      console.log("Merge check front", hasFront, "back", hasBack);
       if (hasFront && hasBack) {
-        try {
-          await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: front.file_path, storage_path: front.storage_path, file_url: front.file_url, status: 'APPROVED', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
-          console.log("Merged to", docTypeFinal, "APPROVED");
-        } catch(e){ console.log("Merge upsert error", e.message); }
-      } else if (hasFront || hasBack) {
-        // Partial save
-        const docToUse = frontDoc || backDoc;
-        try {
-          await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: docToUse.file_path, storage_path: docToUse.storage_path, file_url: docToUse.file_url, status: 'PARTIAL', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
-        } catch(e){ console.log("Partial merge error", e.message); }
+        await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: front.file_path, storage_path: front.storage_path, file_url: front.file_url, status: 'APPROVED', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
       }
     }
-    res.json({ ok: true, doc_type: docTypeFinal, driver_id: driverIdFinal, front_done: hasFront, back_done: hasBack, both_done: hasFront && hasBack, status: (hasFront && hasBack) ? 'APPROVED' : 'PARTIAL', front_doc: frontDoc ? 'found' : 'missing', back_doc: backDoc ? 'found' : 'missing' });
-  } catch(e){ console.error("Merge error", e); res.status(500).json({ ok: false, error: e.message }); }
+    res.json({ ok: true, doc_type: docTypeFinal, driver_id: driverIdFinal, front_done: hasFront, back_done: hasBack, both_done: hasFront && hasBack, status: (hasFront && hasBack) ? 'APPROVED' : 'PARTIAL' });
+  } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
 });
-// ========== END V92.8 MERGE FIX ==========
+
 
 
 
