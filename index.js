@@ -638,16 +638,41 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
       try {
         const { error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: file.mimetype || 'image/jpeg', upsert: true });
         if (upErr) {
-          console.log("upload-any bucket error", upErr.message, "trying without bucket");
-          // Try creating bucket or fallback
-          publicUrl = `local://${fileName}`;
+          console.log("upload-any bucket error", upErr.message, " - code", upErr.code, " - trying fallback");
+          if (upErr.message && upErr.message.includes('Bucket not found')) {
+            try {
+              // Try to create bucket
+              await supabase.storage.createBucket(bucket, { public: true });
+              console.log("Created bucket", bucket);
+              const { error: upErr2 } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: file.mimetype || 'image/jpeg', upsert: true });
+              if (!upErr2) {
+                const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
+                publicUrl = urlData.publicUrl;
+                uploadOk = true;
+              } else {
+                publicUrl = `local://${fileName}`;
+              }
+            } catch(bucketCreateErr){
+              console.log("Bucket create failed", bucketCreateErr.message);
+              publicUrl = `local://${fileName}`;
+            }
+          } else {
+            publicUrl = `local://${fileName}`;
+          }
         } else {
           const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
           publicUrl = urlData.publicUrl;
           uploadOk = true;
         }
         try {
-          await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+          // For front/back docs, allow any doc_type - DL_FRONT, DL_BACK etc
+          console.log("Upserting doc", driverId, docType, "url", publicUrl);
+          const { error: dbErr } = await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+          if (dbErr) {
+            console.log("upload-any db upsert error", dbErr.message, "code", dbErr.code, "trying without conflict");
+            // Try insert without conflict handling
+            await supabase.from('driver_documents').insert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString() });
+          }
           console.log("upload-any upsert ok for", driverId, docType);
         } catch(dbErr){
           console.log("upload-any db error", dbErr.message);
@@ -704,17 +729,30 @@ app.post('/driver/docs/merge', async (req, res) => {
     const { driver_id, driverId, doc_type, docType } = req.body;
     const driverIdFinal = driver_id || driverId;
     const docTypeFinal = (doc_type || docType || 'UNKNOWN').toUpperCase();
+    console.log("Merge request", driverIdFinal, docTypeFinal);
     let hasFront = false, hasBack = false;
+    let frontDoc = null, backDoc = null;
     if (supabase) {
       const { data: front } = await supabase.from('driver_documents').select('*').eq('driver_id', driverIdFinal).eq('doc_type', docTypeFinal + '_FRONT').maybeSingle();
       const { data: back } = await supabase.from('driver_documents').select('*').eq('driver_id', driverIdFinal).eq('doc_type', docTypeFinal + '_BACK').maybeSingle();
+      frontDoc = front; backDoc = back;
       hasFront = !!front; hasBack = !!back;
+      console.log("Merge check front", hasFront, "back", hasBack);
       if (hasFront && hasBack) {
-        await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: front.file_path, storage_path: front.storage_path, file_url: front.file_url, status: 'APPROVED', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+        try {
+          await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: front.file_path, storage_path: front.storage_path, file_url: front.file_url, status: 'APPROVED', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+          console.log("Merged to", docTypeFinal, "APPROVED");
+        } catch(e){ console.log("Merge upsert error", e.message); }
+      } else if (hasFront || hasBack) {
+        // Partial save
+        const docToUse = frontDoc || backDoc;
+        try {
+          await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: docToUse.file_path, storage_path: docToUse.storage_path, file_url: docToUse.file_url, status: 'PARTIAL', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+        } catch(e){ console.log("Partial merge error", e.message); }
       }
     }
-    res.json({ ok: true, doc_type: docTypeFinal, driver_id: driverIdFinal, front_done: hasFront, back_done: hasBack, both_done: hasFront && hasBack, status: (hasFront && hasBack) ? 'APPROVED' : 'PARTIAL' });
-  } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
+    res.json({ ok: true, doc_type: docTypeFinal, driver_id: driverIdFinal, front_done: hasFront, back_done: hasBack, both_done: hasFront && hasBack, status: (hasFront && hasBack) ? 'APPROVED' : 'PARTIAL', front_doc: frontDoc ? 'found' : 'missing', back_doc: backDoc ? 'found' : 'missing' });
+  } catch(e){ console.error("Merge error", e); res.status(500).json({ ok: false, error: e.message }); }
 });
 // ========== END V92.8 MERGE FIX ==========
 
