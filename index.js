@@ -457,7 +457,7 @@ app.get('/driver/subscription', async (req, res) => {
     const isSuper = driver && (SUPER_ADMINS.includes(driver.driver_id) || SUPER_ADMINS.includes(driver.phone));
     if (isSuper) return res.json({ blocked: false, is_super_admin: true, plan: 'SUPER_ADMIN_FREE', expiry_date: null });
     
-    // V93 - Check driver_subscriptions table if exists, else trial logic
+    // V94 - Check driver_subscriptions table if exists, else trial logic
     // For DRV_7543F1 force blocked for testing if no record
     let sub = null;
     try {
@@ -553,7 +553,7 @@ app.post('/razorpay/create-order', async (req, res) => {
 });
 
 
-// V93 - Activate subscription (Razorpay success callback)
+// V94 - Activate subscription (Razorpay success callback)
 app.post('/driver/subscription/activate', async (req, res) => {
   try {
     const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim();
@@ -601,7 +601,7 @@ app.post('/driver/subscription/activate', async (req, res) => {
 });
 
 
-// V93 - Admin set subscription block/unblock
+// V94 - Admin set subscription block/unblock
 app.post('/admin/driver/:id/subscription', async (req, res) => {
   try {
     if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
@@ -731,7 +731,7 @@ app.get('/drivers/:id/face-verify/status', async (req, res) => {
 
 
 
-app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V93-SUBSCRIPTION-6PLANS-BLOCK-ENFORCE', supabase: !!supabase, timestamp: new Date().toISOString() }); });
+app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V94-RAZORPAY-ORDER-LIVE-FIX', supabase: !!supabase, timestamp: new Date().toISOString() }); });
 app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V91 FACE VERIFY + GOVT + RATING', admin:'/admin', login:'/driver/login' }));
 
 // ========== GOVT VERIFY V92 - OCR + EXPIRY + ADMIN MANUAL ==========
