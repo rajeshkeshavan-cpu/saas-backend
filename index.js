@@ -620,8 +620,15 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
           publicUrl = urlData.publicUrl;
           uploadOk = true;
         }
-        await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
-        console.log("upload-any upsert ok", driverId, docType);
+        const { error: dbErr } = await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'APPROVED', uploaded_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+        if (dbErr) {
+          console.log("upload-any upsert error", dbErr.message, "trying insert");
+          const { error: insErr } = await supabase.from('driver_documents').insert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'APPROVED', uploaded_at: new Date().toISOString() });
+          if (insErr) console.log("insert error", insErr.message);
+          else console.log("upload-any insert ok", driverId, docType);
+        } else {
+          console.log("upload-any upsert ok", driverId, docType);
+        }
       } catch(e){
         console.log("upload-any db error", e.message);
         publicUrl = `local://${fileName}`;
@@ -667,7 +674,10 @@ app.post('/driver/docs/merge', async (req, res) => {
       const { data: back } = await supabase.from('driver_documents').select('*').eq('driver_id', driverIdFinal).eq('doc_type', docTypeFinal + '_BACK').maybeSingle();
       hasFront = !!front; hasBack = !!back;
       if (hasFront && hasBack) {
-        await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, file_path: front.file_path, storage_path: front.storage_path, file_url: front.file_url, status: 'APPROVED', updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+        const fileToUse = front.storage_path || front.file_path || front.file_url || '';
+        const { error: mergeErr } = await supabase.from('driver_documents').upsert({ driver_id: driverIdFinal, doc_type: docTypeFinal, storage_path: fileToUse, status: 'APPROVED', uploaded_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
+        if (mergeErr) console.log("Merge upsert error", mergeErr.message);
+        else console.log("Merged", docTypeFinal, "APPROVED for", driverIdFinal);
       }
     }
     res.json({ ok: true, doc_type: docTypeFinal, driver_id: driverIdFinal, front_done: hasFront, back_done: hasBack, both_done: hasFront && hasBack, status: (hasFront && hasBack) ? 'APPROVED' : 'PARTIAL' });
