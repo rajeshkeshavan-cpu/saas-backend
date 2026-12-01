@@ -115,7 +115,7 @@ app.post('/driver/register', async (req,res)=>{
     const { data, error } = await supabase.from('drivers').insert({
       driver_id, phone: phone.toString(), name: name||'Driver', pin_hash: finalHash,
       vehicle_type: vehicle_type||'TAXI', vehicle_number: vehicle_number||'KA01AB1234',
-      status: 'PENDING', police_verified:false
+      status: 'DOCS_PENDING', police_verified:false
     }).select().maybeSingle();
     if(error) return res.status(500).json({error:error.message});
     const token = jwt.sign({driver_id: data.driver_id, phone: data.phone}, JWT_SECRET, {expiresIn:'30d'});
@@ -964,7 +964,7 @@ function isDLValidCheck(ex){ const e=parseDateSafe(ex); if(!e) return {valid:fal
 function isRCValidCheck(vn,rd){ const c1=(vn||'').replace(/\s/g,'').toUpperCase(); const c2=(rd.registrationNo||rd.vehicle_number||vn||'').replace(/\s/g,'').toUpperCase(); const m=c1===c2||c2.includes(c1)||c1.includes(c2); return {valid:m,reason:m?'Vehicle '+c1+' matched':'Mismatch '+c1+' vs '+c2}; }
 function isAadhaarValidCheck(a){ const c=(a||'').replace(/\s/g,''); if(!/^\d{12}$/.test(c)) return {valid:false,reason:'12 digits required'}; if(/^(.)\1{11}$/.test(c)) return {valid:false,reason:'All same digits'}; return {valid:true,reason:'12 digits valid'}; }
 function getMemDocs(id){ if(!mem.docs[id]) mem.docs[id]={}; return mem.docs[id]; }
-app.get('/drivers/:driverId/verification-status', async(req,res)=>{ try{ const {driverId}=req.params; let docs=[]; if(supabaseClient){ const {data}=await supabaseClient.from('driver_documents').select('*').eq('driver_id',driverId).in('doc_type',['DL','RC','AADHAAR']); if(data) docs=data; } else docs=Object.values(getMemDocs(driverId)); const dl=docs.find(d=>d.doc_type==='DL'); const rc=docs.find(d=>d.doc_type==='RC'); const ad=docs.find(d=>d.doc_type==='AADHAAR'); const gv=docs.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,driver_id:driverId,govt_verified:gv,docs:{DL:{status:dl?.status||'PENDING',expiry:dl?.expiry_date,verified:dl?.status==='APPROVED'},RC:{status:rc?.status||'PENDING',verified:rc?.status==='APPROVED'},AADHAAR:{status:ad?.status||'PENDING',verified:ad?.status==='APPROVED'}},all_docs:docs,can_go_online:gv});
+app.get('/drivers/:driverId/verification-status', async(req,res)=>{ try{ const {driverId}=req.params; let docs=[]; if(supabaseClient){ const {data}=await supabaseClient.from('driver_documents').select('*').eq('driver_id',driverId).in('doc_type',['DL','RC','AADHAAR']); if(data) docs=data; } else docs=Object.values(getMemDocs(driverId)); const dl=docs.find(d=>d.doc_type==='DL'); const rc=docs.find(d=>d.doc_type==='RC'); const ad=docs.find(d=>d.doc_type==='AADHAAR'); const gv=docs.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,driver_id:driverId,govt_verified:gv,docs:{DL:{status:dl?.status||'DOCS_PENDING',expiry:dl?.expiry_date,verified:dl?.status==='APPROVED'},RC:{status:rc?.status||'DOCS_PENDING',verified:rc?.status==='APPROVED'},AADHAAR:{status:ad?.status||'DOCS_PENDING',verified:ad?.status==='APPROVED'}},all_docs:docs,can_go_online:gv});
 app.get('/admin/driver/:driverId/docs', async (req, res) => {
   try {
     const { driverId } = req.params;
