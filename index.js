@@ -371,7 +371,7 @@ app.post('/driver/docs/upload', (req, res) => {
       const { error: upErr } = await supabase.storage.from(process.env.DRIVER_DOCS_BUCKET || 'driver-docs').upload(fileName, file.buffer, { contentType: mime, upsert: true });
       if (upErr) return res.status(500).json({ error: upErr.message });
       const { data: existing } = await supabase.from('driver_documents').select('*').eq('driver_id', driver.driver_id).eq('doc_type', type).maybeSingle();
-      if (existing) { await supabase.from('driver_documents').update({ storage_path: fileName, status: 'APPROVED', uploaded_at: new Date().toISOString() }).eq('driver_id', driver.driver_id).eq('doc_type', type); }
+      if (existing) { await supabase.from('driver_documents').update({ storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }).eq('driver_id', driver.driver_id).eq('doc_type', type); }
       else { await supabase.from('driver_documents').insert({ driver_id: driver.driver_id, doc_type: type, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }); }
       const { data: urlData } = supabase.storage.from(process.env.DRIVER_DOCS_BUCKET || 'driver-docs').getPublicUrl(fileName);
       res.json({ ok: true, url: urlData.publicUrl, path: fileName });
@@ -732,46 +732,32 @@ app.get('/drivers/:id/face-verify/status', async (req, res) => {
 
 
 
-// V95 - Manual Doc Verification - Admin Approve/Reject
+// V95 - Manual Doc Verification
 app.post('/admin/document/:docId/verify', async (req, res) => {
   try {
     if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
-    const { status, rejection_reason, expiry_date } = req.body; // status: APPROVED or REJECTED
+    const { status, rejection_reason, expiry_date } = req.body;
     const docId = req.params.docId;
-    
-    const payload = {
-      status: status,
-      verified_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
+    const payload = { status: status, verified_at: new Date().toISOString(), updated_at: new Date().toISOString() };
     if (rejection_reason) payload.rejection_reason = rejection_reason;
     if (expiry_date) payload.expiry_date = expiry_date;
-    
     const { data, error } = await supabase.from('driver_documents').update(payload).eq('id', docId).select().maybeSingle();
     if (error) return res.status(500).json({ error: error.message });
-    
-    res.json({ ok: true, document: data, message: `Document ${status}` });
-  } catch(e) {
-    res.status(500).json({ error: e.message });
-  }
+    res.json({ ok: true, document: data });
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
-// V95 - Admin get pending docs for manual review
 app.get('/admin/documents/pending', async (req, res) => {
   try {
     if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
-    
-    const { data: docs, error } = await supabase.from('driver_documents').select('*, drivers!inner(driver_id, phone, full_name, vehicle_type)').eq('status', 'UNDER_REVIEW').order('uploaded_at', { ascending: false }).limit(50);
+    const { data: docs, error } = await supabase.from('driver_documents').select('*, drivers!inner(driver_id, phone, full_name, vehicle_type)').eq('status', 'UNDER_REVIEW').order('uploaded_at', {ascending:false}).limit(50);
     if (error) return res.status(500).json({ error: error.message });
-    
     res.json({ ok: true, count: docs.length, documents: docs });
-  } catch(e) {
-    res.status(500).json({ error: e.message });
-  }
+  } catch(e) { res.status(500).json({ error: e.message }); }
 });
 
 
-app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V95-MANUAL-VERIFICATION-UNDER-REVIEW', supabase: !!supabase, timestamp: new Date().toISOString() }); });
+app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V95-MANUAL-UNDER-REVIEW', supabase: !!supabase, timestamp: new Date().toISOString() }); });
 app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V91 FACE VERIFY + GOVT + RATING', admin:'/admin', login:'/driver/login' }));
 
 // ========== GOVT VERIFY V92 - OCR + EXPIRY + ADMIN MANUAL ==========
@@ -839,10 +825,10 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
         }
         // Try delete old then insert - avoids onConflict requirement
         try { await supabase.from('driver_documents').delete().eq('driver_id', driverId).eq('doc_type', docType); } catch(e){}
-        const { error: dbErr, data: dbData } = await supabase.from('driver_documents').insert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'APPROVED', uploaded_at: new Date().toISOString() }).select();
+        const { error: dbErr, data: dbData } = await supabase.from('driver_documents').insert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }).select();
         if (dbErr) {
           console.log("upload-any insert error", dbErr.message, "code", dbErr.code, "trying upsert fallback");
-          const { error: upErr } = await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'APPROVED', uploaded_at: new Date().toISOString() });
+          const { error: upErr } = await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() });
           if (upErr) console.log("upsert fallback error", upErr.message);
           else console.log("upload-any upsert fallback ok", driverId, docType);
         } else {
