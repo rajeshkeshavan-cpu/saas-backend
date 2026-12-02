@@ -1435,8 +1435,8 @@ loadDocs();
 `);
 });
 
-app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V96-ADMIN-V95-10DOCS-BADGE', supabase: !!supabase, timestamp: new Date().toISOString() }); });
-app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V91 FACE VERIFY + GOVT + RATING', admin:'/admin', login:'/driver/login' }));
+app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V97-FIX-RAZORPAY-AMOUNT+DRIVER-ME', supabase: !!supabase, timestamp: new Date().toISOString() }); });
+app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V97-FIX-RAZORPAY-AMOUNT+DRIVER-ME', admin:'/admin', login:'/driver/login' }));
 
 // ========== GOVT VERIFY V92 - OCR + EXPIRY + ADMIN MANUAL ==========
 let supabaseClient = null;
