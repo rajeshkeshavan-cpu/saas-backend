@@ -1577,5 +1577,76 @@ app.post('/driver/docs/merge', async (req, res) => {
 
 
 
+
+// V97 - Driver me endpoint for subscription check
+app.get('/driver/me', authenticate, async (req, res) => {
+  try {
+    const driverId = req.user?.driver_id || getDriverIdFromToken(req.headers.authorization?.replace('Bearer ','').trim()) || req.query.driver_id;
+    if (!driverId) return res.status(400).json({ error: 'driver_id required' });
+    if (!supabase) return res.status(500).json({ error: 'No supabase' });
+    
+    const { data: driver, error } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle();
+    if (error) return res.status(500).json({ error: error.message });
+    if (!driver) return res.status(404).json({ error: 'Driver not found' });
+    
+    // Check subscription
+    let subscription = null;
+    let blocked = driver.blocked || false;
+    let expiry = null;
+    
+    try {
+      const { data: sub } = await supabase.from('driver_subscriptions').select('*').eq('driver_id', driverId).order('created_at', { ascending: false }).limit(1).maybeSingle();
+      if (sub) {
+        subscription = sub;
+        expiry = sub.expiry_date || sub.expiry || sub.expiration;
+        if (expiry) {
+          const expDate = new Date(expiry);
+          if (new Date() > expDate) blocked = true;
+          else blocked = false;
+        }
+      }
+    } catch(e) { console.log('sub check error', e.message); }
+    
+    // Super admins never blocked
+    if (['DRV_E90F74','DRV_EAD55B'].includes(driverId)) blocked = false;
+    
+    res.json({ 
+      ok: true, 
+      success: true,
+      driver: { 
+        ...driver, 
+        blocked: blocked, 
+        subscription_expiry: expiry,
+        expiry_date: expiry,
+        subscription: subscription
+      },
+      blocked: blocked,
+      subscription_expiry: expiry
+    });
+  } catch(e) {
+    console.error('driver/me error', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+app.get('/driver/subscription/status', authenticate, async (req, res) => {
+  try {
+    const driverId = req.query.driver_id || req.user?.driver_id || getDriverIdFromToken(req.headers.authorization?.replace('Bearer ','').trim());
+    if (!driverId) return res.status(400).json({ error: 'driver_id required' });
+    const { data: sub } = await supabase.from('driver_subscriptions').select('*').eq('driver_id', driverId).order('created_at', { ascending: false }).limit(1).maybeSingle();
+    let blocked = false;
+    let expiry = sub?.expiry_date || null;
+    if (expiry) {
+      const expDate = new Date(expiry);
+      if (new Date() > expDate) blocked = true;
+    }
+    if (['DRV_E90F74','DRV_EAD55B'].includes(driverId)) blocked = false;
+    res.json({ ok: true, success: true, blocked: blocked, expiry_date: expiry, subscription: sub });
+  } catch(e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
+
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, '0.0.0.0', () => console.log(`✅ Backend V91 FACE VERIFY + GOVT + RATING - PORT ${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`✅ Backend V97 FIX RAZORPAY AMOUNT + DRIVER/ME + GOVT + RATING - PORT ${PORT}`));
