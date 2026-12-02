@@ -757,7 +757,685 @@ app.get('/admin/documents/pending', async (req, res) => {
 });
 
 
-app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V95-MANUAL-UNDER-REVIEW', supabase: !!supabase, timestamp: new Date().toISOString() }); });
+
+// V96 - Admin V95 10 Docs In Sync Page - Hosted
+app.get('/admin-v95', (req, res) => {
+  res.setHeader('Content-Type', 'text/html');
+  res.send(`
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UrbanRide Admin V95 - In Sync with App 10 Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial; background: #f0f2f5; }
+.header { background: #0F2340; color: white; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 100; }
+.header h1 { font-size: 18px; }
+.tabs { display: flex; gap: 8px; }
+.tab { padding: 8px 16px; border-radius: 20px; background: rgba(255,255,255,0.1); color: white; border: none; cursor: pointer; font-weight: bold; }
+.tab.active { background: #FFCC33; color: #0F2340; }
+.stats { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.stat { background: rgba(255,255,255,0.15); padding: 6px 12px; border-radius: 12px; }
+.content { padding: 16px; }
+.card { background: white; border-radius: 10px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th { background: #0F2340; color: white; padding: 10px 8px; text-align: left; white-space: nowrap; position: sticky; top: 0; }
+td { padding: 8px; border-bottom: 1px solid #eee; white-space: nowrap; }
+tr:hover { background: #f8f9fa; }
+.badge { padding: 3px 8px; border-radius: 10px; font-size: 10px; font-weight: bold; display: inline-block; }
+.approved { background: #d4edda; color: #155724; }
+.under-review { background: #fff3cd; color: #856404; }
+.missing { background: #f8d7da; color: #721c24; }
+.btn { padding: 4px 8px; border: none; border-radius: 4px; cursor: pointer; font-size: 10px; font-weight: bold; margin: 1px; }
+.btn-view { background: #e3f2fd; color: #0F2340; }
+.btn-approve { background: #0F2340; color: white; }
+.btn-reject { background: #dc3545; color: white; }
+.btn:hover { opacity: 0.8; }
+.map-placeholder { height: 400px; background: #e9ecef; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #666; }
+.doc-thumb { width: 40px; height: 25px; object-fit: cover; border-radius: 3px; border: 1px solid #ddd; }
+#docsTable td { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>🚕 UrbanRide Admin V95 - 10 Docs In Sync</h1>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('map')">🗺️ Live Map</button>
+    <button class="tab" onclick="showTab('drivers')">👨‍✈️ Drivers DB</button>
+    <button class="tab" onclick="showTab('docs')">📄 Docs - 10 Docs (App Sync)</button>
+  </div>
+  <div class="stats">
+    <div class="stat" id="liveCount">Live: 0</div>
+    <div class="stat" id="activeCount">Active: 0</div>
+    <div class="stat" id="todayCount">Today: ₹0</div>
+    <div class="stat">V95 MANUAL 10 DOCS + BADGE</div>
+  </div>
+</div>
+
+<div class="content">
+  <!-- Live Map Tab -->
+  <div id="mapTab" class="tab-content">
+    <div class="card">
+      <h3>Live Driver Locations</h3>
+      <p style="font-size:12px;color:#666;margin:8px 0;">Shows drivers who are online - Go Online from driver app V169</p>
+      <div class="map-placeholder" id="mapDiv">Map loading - Live drivers from /admin/api/drivers</div>
+      <div id="liveDriversList" style="margin-top:12px;"></div>
+    </div>
+  </div>
+
+  <!-- Drivers DB Tab -->
+  <div id="driversTab" class="tab-content" style="display:none;">
+    <div class="card">
+      <h3>Drivers Database <button class="btn btn-view" onclick="loadDrivers()">Refresh</button></h3>
+      <div class="table-wrap">
+        <table id="driversTable">
+          <thead><tr><th>Driver ID</th><th>Phone</th><th>Name</th><th>Vehicle</th><th>Status</th><th>Docs</th><th>Subscription</th><th>Actions</th></tr></thead>
+          <tbody><tr><td colspan="8">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Docs Tab - In Sync with App V169 10 Docs -->
+  <div id="docsTab" class="tab-content" style="display:none;">
+    <div class="card">
+      <h3>Driver Documents - 10 Docs In Sync with App V169 <button class="btn btn-view" onclick="loadDocs()">Refresh</button> <button class="btn btn-approve" onclick="loadPending()">Pending Only</button></h3>
+      <p style="font-size:11px;color:#666;margin:8px 0;">
+        App V169 has: DL Front/Back, RC Front/Back, Aadhaar Front/Back, Selfie, Permit, Police Verification, <strong>Badge (Taxi)</strong> = 10 files = 7 cards<br>
+        Old Admin V77 had: SELFIE, DL, RC, AADHAAR, POLICE, INSURANCE, PERMIT, FITNESS (missing Badge, extra Insurance/Fitness)
+      </p>
+      <div style="margin:8px 0;">
+        <input type="password" id="adminSecret" value="urbanride-admin-2024-secret-key" style="padding:6px;border:1px solid #ddd;border-radius:4px;width:300px;">
+        <span style="font-size:11px;">Admin Secret</span>
+      </div>
+      <div class="table-wrap">
+        <table id="docsTable">
+          <thead>
+            <tr>
+              <th>Driver</th>
+              <th>SELFIE<br><span style="font-size:9px;">Green Oval</span></th>
+              <th>DL FRONT<br><span style="font-size:9px;">White Rect</span></th>
+              <th>DL BACK</th>
+              <th>DL (Merged)</th>
+              <th>RC FRONT</th>
+              <th>RC BACK</th>
+              <th>RC (Merged)</th>
+              <th>AADHAAR FRONT</th>
+              <th>AADHAAR BACK</th>
+              <th>AADHAAR (Merged)</th>
+              <th>PERMIT</th>
+              <th>POLICE<br>(POLICE_VERIFICATION)</th>
+              <th>BADGE<br><span style="font-size:9px;">Taxi Only</span></th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="15">Loading docs... Click Refresh</td></tr></tbody>
+        </table>
+      </div>
+      <div id="pendingDocs" style="margin-top:16px;"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const backend = "https://saas-backend-avz2.onrender.com";
+let allDrivers = [];
+let allDocs = [];
+
+function showTab(tab) {
+  document.querySelectorAll('.tab-content').forEach(t => t.style.display = 'none');
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.getElementById(tab + 'Tab').style.display = 'block';
+  event.target.classList.add('active');
+  if (tab === 'drivers') loadDrivers();
+  if (tab === 'docs') loadDocs();
+  if (tab === 'map') loadLiveMap();
+}
+
+async function loadDrivers() {
+  try {
+    const res = await fetch(backend + "/admin/api/drivers");
+    const data = await res.json();
+    allDrivers = data.drivers || data || [];
+    document.getElementById('liveCount').textContent = \`Live: \${allDrivers.filter(d=>d.is_online).length}\`;
+    const tbody = document.querySelector('#driversTable tbody');
+    tbody.innerHTML = allDrivers.map(d => \`
+      <tr>
+        <td>\${d.driver_id}</td>
+        <td>\${d.phone}</td>
+        <td>\${d.full_name || ''}</td>
+        <td>\${d.vehicle_no || ''} \${d.vehicle_type || ''}</td>
+        <td><span class="badge \${d.status==='VERIFIED'?'approved':'under-review'}">\${d.status||'DOCS_PENDING'}</span></td>
+        <td>\${d.doc_count||0}/10</td>
+        <td>\${d.subscription_status||'None'}</td>
+        <td>
+          <button class="btn btn-view" onclick="viewDriverDocs('\${d.driver_id}')">Docs</button>
+          <button class="btn btn-approve" onclick="approveDriver('\${d.driver_id}')">Verify</button>
+        </td>
+      </tr>
+    \`).join('');
+  } catch(e) {
+    console.error(e);
+    document.querySelector('#driversTable tbody').innerHTML = \`<tr><td colspan="8">Error: \${e.message} - Backend: \${backend}/admin/api/drivers</td></tr>\`;
+  }
+}
+
+async function loadDocs() {
+  const secret = document.getElementById('adminSecret').value;
+  try {
+    // Load all driver docs grouped
+    const res = await fetch(backend + "/admin/api/docs");
+    let data;
+    try { data = await res.json(); } catch { data = { docs: [] }; }
+    
+    // Also load via Supabase directly? For now use /admin/api/docs or fallback to pending
+    if (!data.docs || data.docs.length === 0) {
+      // Fallback to pending + drivers
+      const pendingRes = await fetch(backend + "/admin/documents/pending", { headers: { "x-admin-secret": secret } });
+      const pendingData = await pendingRes.json();
+      allDocs = pendingData.documents || [];
+      renderDocsGrouped();
+      return;
+    }
+    
+    allDocs = data.docs || [];
+    renderDocsGrouped();
+  } catch(e) {
+    console.error(e);
+    // Try pending endpoint
+    loadPending();
+  }
+}
+
+function renderDocsGrouped() {
+  // Group by driver_id
+  const grouped = {};
+  allDocs.forEach(doc => {
+    const driverId = doc.driver_id || (doc.drivers && doc.drivers.driver_id) || 'UNKNOWN';
+    if (!grouped[driverId]) grouped[driverId] = {};
+    grouped[driverId][doc.doc_type] = doc;
+  });
+  
+  const tbody = document.querySelector('#docsTable tbody');
+  if (Object.keys(grouped).length === 0) {
+    tbody.innerHTML = \`<tr><td colspan="15">No docs found - Upload from app V169. Driver 9886180012 has 10 docs.</td></tr>\`;
+    return;
+  }
+  
+  tbody.innerHTML = Object.entries(grouped).map(([driverId, docs]) => {
+    const getStatus = (type) => {
+      const doc = docs[type];
+      if (!doc) return \`<span class="badge missing">Missing</span>\`;
+      const status = doc.status;
+      const cls = status === 'APPROVED' ? 'approved' : status === 'UNDER_REVIEW' ? 'under-review' : 'missing';
+      const fileUrl = doc.file_url || doc.url || doc.storage_path || '';
+      const fullUrl = fileUrl.startsWith('http') ? fileUrl : \`https://svhmaxuxxsnsjlcixobn.supabase.co/storage/v1/object/public/driver-docs/\${fileUrl}\`;
+      return \`<span class="badge \${cls}">\${status}</span><br><a href="\${fullUrl}" target="_blank" class="btn btn-view">View</a><br><span style="font-size:8px;">\${type}</span>\`;
+    };
+    
+    return \`
+      <tr>
+        <td><strong>\${driverId}</strong><br>\${docs[Object.keys(docs)[0]]?.drivers?.phone || ''}</td>
+        <td>\${getStatus('SELFIE')}</td>
+        <td>\${getStatus('DL_FRONT')}</td>
+        <td>\${getStatus('DL_BACK')}</td>
+        <td>\${getStatus('DL')}</td>
+        <td>\${getStatus('RC_FRONT')}</td>
+        <td>\${getStatus('RC_BACK')}</td>
+        <td>\${getStatus('RC')}</td>
+        <td>\${getStatus('AADHAAR_FRONT')}</td>
+        <td>\${getStatus('AADHAAR_BACK')}</td>
+        <td>\${getStatus('AADHAAR')}</td>
+        <td>\${getStatus('PERMIT')}</td>
+        <td>\${getStatus('POLICE')}\${getStatus('POLICE_VERIFICATION')}</td>
+        <td>\${getStatus('BADGE')}</td>
+        <td>
+          <button class="btn btn-approve" onclick="approveAll('\${driverId}')">Approve All</button><br>
+          <button class="btn btn-view" onclick="viewDriverDocs('\${driverId}')">Details</button>
+        </td>
+      </tr>
+    \`;
+  }).join('');
+}
+
+async function loadPending() {
+  const secret = document.getElementById('adminSecret').value;
+  const div = document.getElementById('pendingDocs');
+  div.innerHTML = "<p>Loading pending...</p>";
+  try {
+    const res = await fetch(backend + "/admin/documents/pending", { headers: { "x-admin-secret": secret } });
+    const data = await res.json();
+    let html = \`<h4>Pending Under Review: \${data.count}</h4>\`;
+    data.documents.forEach(doc => {
+      const driver = doc.drivers || {};
+      const fileUrl = doc.file_url || \`https://svhmaxuxxsnsjlcixobn.supabase.co/storage/v1/object/public/driver-docs/\${doc.storage_path}\`;
+      html += \`
+        <div style="border:1px solid #ddd;padding:8px;margin:4px 0;border-radius:6px;background:white;">
+          <strong>\${doc.doc_type}</strong> - \${driver.driver_id || doc.driver_id} (\${driver.phone||''}) - \${doc.status}
+          <a href="\${fileUrl}" target="_blank" style="margin-left:8px;">View Image</a>
+          <button class="btn btn-approve" onclick="verifyDoc('\${doc.id}','APPROVED')">Approve</button>
+          <button class="btn btn-reject" onclick="verifyDoc('\${doc.id}','REJECTED')">Reject</button>
+        </div>
+      \`;
+    });
+    div.innerHTML = html;
+  } catch(e) {
+    div.innerHTML = \`<p style="color:red;">Error: \${e.message}</p>\`;
+  }
+}
+
+async function verifyDoc(docId, status) {
+  const secret = document.getElementById('adminSecret').value;
+  if (!confirm(\`Mark \${docId} as \${status}?\`)) return;
+  try {
+    const res = await fetch(backend + "/admin/document/" + docId + "/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-admin-secret": secret },
+      body: JSON.stringify({ status })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    alert(status + " ✓");
+    loadDocs();
+    loadPending();
+  } catch(e) { alert("Error: " + e.message); }
+}
+
+async function approveAll(driverId) {
+  if (!confirm(\`Approve ALL docs for \${driverId}?\`)) return;
+  const secret = document.getElementById('adminSecret').value;
+  try {
+    // Approve via SQL? For now approve each pending for this driver
+    const res = await fetch(backend + "/admin/documents/pending", { headers: { "x-admin-secret": secret } });
+    const data = await res.json();
+    const driverDocs = data.documents.filter(d => (d.driver_id === driverId) || (d.drivers && d.drivers.driver_id === driverId) || d.drivers?.driver_id === driverId || (d.drivers && Object.values(d.drivers).includes(driverId)));
+    // Actually filter by driver_id field
+    const toApprove = data.documents.filter(d => d.driver_id === driverId);
+    for (let doc of toApprove) {
+      await fetch(backend + "/admin/document/" + doc.id + "/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-secret": secret },
+        body: JSON.stringify({ status: "APPROVED" })
+      });
+    }
+    alert(\`Approved \${toApprove.length} docs for \${driverId} ✓\`);
+    loadDocs();
+    loadPending();
+  } catch(e) { alert("Error: " + e.message); }
+}
+
+function viewDriverDocs(driverId) {
+  showTab('docs');
+  loadDocs();
+}
+
+function approveDriver(driverId) {
+  if (!confirm(\`Verify driver \${driverId} (approve all docs)?\`)) return;
+  fetch(backend + \`/admin/api/drivers/\${driverId}/verify\`, { method: "POST" })
+    .then(r => r.json())
+    .then(d => { alert("Driver verified"); loadDrivers(); })
+    .catch(e => alert(e.message));
+}
+
+function loadLiveMap() {
+  document.getElementById('mapDiv').innerHTML = \`Live map - Drivers from /admin/api/drivers<br><small>Integrate Google Maps with driver lat/lng from Redis</small>\`;
+  loadDrivers().then(() => {
+    const live = allDrivers.filter(d => d.is_online || d.status === 'ONLINE');
+    document.getElementById('liveDriversList').innerHTML = live.map(d => \`<div>\${d.driver_id} - \${d.phone} - \${d.lat},\${d.lng} - \${d.vehicle_no}</div>\`).join('') || "No live drivers";
+  });
+}
+
+// Auto load
+loadDrivers();
+loadDocs();
+</script>
+</body>
+</html>
+`);
+});
+
+app.get('/admin-10docs', (req, res) => {
+  res.setHeader('Content-Type', 'text/html');
+  res.send(`
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UrbanRide Admin V95 - In Sync with App 10 Docs</title>
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial; background: #f0f2f5; }
+.header { background: #0F2340; color: white; padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; position: sticky; top: 0; z-index: 100; }
+.header h1 { font-size: 18px; }
+.tabs { display: flex; gap: 8px; }
+.tab { padding: 8px 16px; border-radius: 20px; background: rgba(255,255,255,0.1); color: white; border: none; cursor: pointer; font-weight: bold; }
+.tab.active { background: #FFCC33; color: #0F2340; }
+.stats { display: flex; gap: 12px; align-items: center; font-size: 12px; }
+.stat { background: rgba(255,255,255,0.15); padding: 6px 12px; border-radius: 12px; }
+.content { padding: 16px; }
+.card { background: white; border-radius: 10px; padding: 16px; margin-bottom: 16px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th { background: #0F2340; color: white; padding: 10px 8px; text-align: left; white-space: nowrap; position: sticky; top: 0; }
+td { padding: 8px; border-bottom: 1px solid #eee; white-space: nowrap; }
+tr:hover { background: #f8f9fa; }
+.badge { padding: 3px 8px; border-radius: 10px; font-size: 10px; font-weight: bold; display: inline-block; }
+.approved { background: #d4edda; color: #155724; }
+.under-review { background: #fff3cd; color: #856404; }
+.missing { background: #f8d7da; color: #721c24; }
+.btn { padding: 4px 8px; border: none; border-radius: 4px; cursor: pointer; font-size: 10px; font-weight: bold; margin: 1px; }
+.btn-view { background: #e3f2fd; color: #0F2340; }
+.btn-approve { background: #0F2340; color: white; }
+.btn-reject { background: #dc3545; color: white; }
+.btn:hover { opacity: 0.8; }
+.map-placeholder { height: 400px; background: #e9ecef; border-radius: 8px; display: flex; align-items: center; justify-content: center; color: #666; }
+.doc-thumb { width: 40px; height: 25px; object-fit: cover; border-radius: 3px; border: 1px solid #ddd; }
+#docsTable td { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+<div class="header">
+  <h1>🚕 UrbanRide Admin V95 - 10 Docs In Sync</h1>
+  <div class="tabs">
+    <button class="tab active" onclick="showTab('map')">🗺️ Live Map</button>
+    <button class="tab" onclick="showTab('drivers')">👨‍✈️ Drivers DB</button>
+    <button class="tab" onclick="showTab('docs')">📄 Docs - 10 Docs (App Sync)</button>
+  </div>
+  <div class="stats">
+    <div class="stat" id="liveCount">Live: 0</div>
+    <div class="stat" id="activeCount">Active: 0</div>
+    <div class="stat" id="todayCount">Today: ₹0</div>
+    <div class="stat">V95 MANUAL 10 DOCS + BADGE</div>
+  </div>
+</div>
+
+<div class="content">
+  <!-- Live Map Tab -->
+  <div id="mapTab" class="tab-content">
+    <div class="card">
+      <h3>Live Driver Locations</h3>
+      <p style="font-size:12px;color:#666;margin:8px 0;">Shows drivers who are online - Go Online from driver app V169</p>
+      <div class="map-placeholder" id="mapDiv">Map loading - Live drivers from /admin/api/drivers</div>
+      <div id="liveDriversList" style="margin-top:12px;"></div>
+    </div>
+  </div>
+
+  <!-- Drivers DB Tab -->
+  <div id="driversTab" class="tab-content" style="display:none;">
+    <div class="card">
+      <h3>Drivers Database <button class="btn btn-view" onclick="loadDrivers()">Refresh</button></h3>
+      <div class="table-wrap">
+        <table id="driversTable">
+          <thead><tr><th>Driver ID</th><th>Phone</th><th>Name</th><th>Vehicle</th><th>Status</th><th>Docs</th><th>Subscription</th><th>Actions</th></tr></thead>
+          <tbody><tr><td colspan="8">Loading...</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- Docs Tab - In Sync with App V169 10 Docs -->
+  <div id="docsTab" class="tab-content" style="display:none;">
+    <div class="card">
+      <h3>Driver Documents - 10 Docs In Sync with App V169 <button class="btn btn-view" onclick="loadDocs()">Refresh</button> <button class="btn btn-approve" onclick="loadPending()">Pending Only</button></h3>
+      <p style="font-size:11px;color:#666;margin:8px 0;">
+        App V169 has: DL Front/Back, RC Front/Back, Aadhaar Front/Back, Selfie, Permit, Police Verification, <strong>Badge (Taxi)</strong> = 10 files = 7 cards<br>
+        Old Admin V77 had: SELFIE, DL, RC, AADHAAR, POLICE, INSURANCE, PERMIT, FITNESS (missing Badge, extra Insurance/Fitness)
+      </p>
+      <div style="margin:8px 0;">
+        <input type="password" id="adminSecret" value="urbanride-admin-2024-secret-key" style="padding:6px;border:1px solid #ddd;border-radius:4px;width:300px;">
+        <span style="font-size:11px;">Admin Secret</span>
+      </div>
+      <div class="table-wrap">
+        <table id="docsTable">
+          <thead>
+            <tr>
+              <th>Driver</th>
+              <th>SELFIE<br><span style="font-size:9px;">Green Oval</span></th>
+              <th>DL FRONT<br><span style="font-size:9px;">White Rect</span></th>
+              <th>DL BACK</th>
+              <th>DL (Merged)</th>
+              <th>RC FRONT</th>
+              <th>RC BACK</th>
+              <th>RC (Merged)</th>
+              <th>AADHAAR FRONT</th>
+              <th>AADHAAR BACK</th>
+              <th>AADHAAR (Merged)</th>
+              <th>PERMIT</th>
+              <th>POLICE<br>(POLICE_VERIFICATION)</th>
+              <th>BADGE<br><span style="font-size:9px;">Taxi Only</span></th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody><tr><td colspan="15">Loading docs... Click Refresh</td></tr></tbody>
+        </table>
+      </div>
+      <div id="pendingDocs" style="margin-top:16px;"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const backend = "https://saas-backend-avz2.onrender.com";
+let allDrivers = [];
+let allDocs = [];
+
+function showTab(tab) {
+  document.querySelectorAll('.tab-content').forEach(t => t.style.display = 'none');
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.getElementById(tab + 'Tab').style.display = 'block';
+  event.target.classList.add('active');
+  if (tab === 'drivers') loadDrivers();
+  if (tab === 'docs') loadDocs();
+  if (tab === 'map') loadLiveMap();
+}
+
+async function loadDrivers() {
+  try {
+    const res = await fetch(backend + "/admin/api/drivers");
+    const data = await res.json();
+    allDrivers = data.drivers || data || [];
+    document.getElementById('liveCount').textContent = \`Live: \${allDrivers.filter(d=>d.is_online).length}\`;
+    const tbody = document.querySelector('#driversTable tbody');
+    tbody.innerHTML = allDrivers.map(d => \`
+      <tr>
+        <td>\${d.driver_id}</td>
+        <td>\${d.phone}</td>
+        <td>\${d.full_name || ''}</td>
+        <td>\${d.vehicle_no || ''} \${d.vehicle_type || ''}</td>
+        <td><span class="badge \${d.status==='VERIFIED'?'approved':'under-review'}">\${d.status||'DOCS_PENDING'}</span></td>
+        <td>\${d.doc_count||0}/10</td>
+        <td>\${d.subscription_status||'None'}</td>
+        <td>
+          <button class="btn btn-view" onclick="viewDriverDocs('\${d.driver_id}')">Docs</button>
+          <button class="btn btn-approve" onclick="approveDriver('\${d.driver_id}')">Verify</button>
+        </td>
+      </tr>
+    \`).join('');
+  } catch(e) {
+    console.error(e);
+    document.querySelector('#driversTable tbody').innerHTML = \`<tr><td colspan="8">Error: \${e.message} - Backend: \${backend}/admin/api/drivers</td></tr>\`;
+  }
+}
+
+async function loadDocs() {
+  const secret = document.getElementById('adminSecret').value;
+  try {
+    // Load all driver docs grouped
+    const res = await fetch(backend + "/admin/api/docs");
+    let data;
+    try { data = await res.json(); } catch { data = { docs: [] }; }
+    
+    // Also load via Supabase directly? For now use /admin/api/docs or fallback to pending
+    if (!data.docs || data.docs.length === 0) {
+      // Fallback to pending + drivers
+      const pendingRes = await fetch(backend + "/admin/documents/pending", { headers: { "x-admin-secret": secret } });
+      const pendingData = await pendingRes.json();
+      allDocs = pendingData.documents || [];
+      renderDocsGrouped();
+      return;
+    }
+    
+    allDocs = data.docs || [];
+    renderDocsGrouped();
+  } catch(e) {
+    console.error(e);
+    // Try pending endpoint
+    loadPending();
+  }
+}
+
+function renderDocsGrouped() {
+  // Group by driver_id
+  const grouped = {};
+  allDocs.forEach(doc => {
+    const driverId = doc.driver_id || (doc.drivers && doc.drivers.driver_id) || 'UNKNOWN';
+    if (!grouped[driverId]) grouped[driverId] = {};
+    grouped[driverId][doc.doc_type] = doc;
+  });
+  
+  const tbody = document.querySelector('#docsTable tbody');
+  if (Object.keys(grouped).length === 0) {
+    tbody.innerHTML = \`<tr><td colspan="15">No docs found - Upload from app V169. Driver 9886180012 has 10 docs.</td></tr>\`;
+    return;
+  }
+  
+  tbody.innerHTML = Object.entries(grouped).map(([driverId, docs]) => {
+    const getStatus = (type) => {
+      const doc = docs[type];
+      if (!doc) return \`<span class="badge missing">Missing</span>\`;
+      const status = doc.status;
+      const cls = status === 'APPROVED' ? 'approved' : status === 'UNDER_REVIEW' ? 'under-review' : 'missing';
+      const fileUrl = doc.file_url || doc.url || doc.storage_path || '';
+      const fullUrl = fileUrl.startsWith('http') ? fileUrl : \`https://svhmaxuxxsnsjlcixobn.supabase.co/storage/v1/object/public/driver-docs/\${fileUrl}\`;
+      return \`<span class="badge \${cls}">\${status}</span><br><a href="\${fullUrl}" target="_blank" class="btn btn-view">View</a><br><span style="font-size:8px;">\${type}</span>\`;
+    };
+    
+    return \`
+      <tr>
+        <td><strong>\${driverId}</strong><br>\${docs[Object.keys(docs)[0]]?.drivers?.phone || ''}</td>
+        <td>\${getStatus('SELFIE')}</td>
+        <td>\${getStatus('DL_FRONT')}</td>
+        <td>\${getStatus('DL_BACK')}</td>
+        <td>\${getStatus('DL')}</td>
+        <td>\${getStatus('RC_FRONT')}</td>
+        <td>\${getStatus('RC_BACK')}</td>
+        <td>\${getStatus('RC')}</td>
+        <td>\${getStatus('AADHAAR_FRONT')}</td>
+        <td>\${getStatus('AADHAAR_BACK')}</td>
+        <td>\${getStatus('AADHAAR')}</td>
+        <td>\${getStatus('PERMIT')}</td>
+        <td>\${getStatus('POLICE')}\${getStatus('POLICE_VERIFICATION')}</td>
+        <td>\${getStatus('BADGE')}</td>
+        <td>
+          <button class="btn btn-approve" onclick="approveAll('\${driverId}')">Approve All</button><br>
+          <button class="btn btn-view" onclick="viewDriverDocs('\${driverId}')">Details</button>
+        </td>
+      </tr>
+    \`;
+  }).join('');
+}
+
+async function loadPending() {
+  const secret = document.getElementById('adminSecret').value;
+  const div = document.getElementById('pendingDocs');
+  div.innerHTML = "<p>Loading pending...</p>";
+  try {
+    const res = await fetch(backend + "/admin/documents/pending", { headers: { "x-admin-secret": secret } });
+    const data = await res.json();
+    let html = \`<h4>Pending Under Review: \${data.count}</h4>\`;
+    data.documents.forEach(doc => {
+      const driver = doc.drivers || {};
+      const fileUrl = doc.file_url || \`https://svhmaxuxxsnsjlcixobn.supabase.co/storage/v1/object/public/driver-docs/\${doc.storage_path}\`;
+      html += \`
+        <div style="border:1px solid #ddd;padding:8px;margin:4px 0;border-radius:6px;background:white;">
+          <strong>\${doc.doc_type}</strong> - \${driver.driver_id || doc.driver_id} (\${driver.phone||''}) - \${doc.status}
+          <a href="\${fileUrl}" target="_blank" style="margin-left:8px;">View Image</a>
+          <button class="btn btn-approve" onclick="verifyDoc('\${doc.id}','APPROVED')">Approve</button>
+          <button class="btn btn-reject" onclick="verifyDoc('\${doc.id}','REJECTED')">Reject</button>
+        </div>
+      \`;
+    });
+    div.innerHTML = html;
+  } catch(e) {
+    div.innerHTML = \`<p style="color:red;">Error: \${e.message}</p>\`;
+  }
+}
+
+async function verifyDoc(docId, status) {
+  const secret = document.getElementById('adminSecret').value;
+  if (!confirm(\`Mark \${docId} as \${status}?\`)) return;
+  try {
+    const res = await fetch(backend + "/admin/document/" + docId + "/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-admin-secret": secret },
+      body: JSON.stringify({ status })
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    alert(status + " ✓");
+    loadDocs();
+    loadPending();
+  } catch(e) { alert("Error: " + e.message); }
+}
+
+async function approveAll(driverId) {
+  if (!confirm(\`Approve ALL docs for \${driverId}?\`)) return;
+  const secret = document.getElementById('adminSecret').value;
+  try {
+    // Approve via SQL? For now approve each pending for this driver
+    const res = await fetch(backend + "/admin/documents/pending", { headers: { "x-admin-secret": secret } });
+    const data = await res.json();
+    const driverDocs = data.documents.filter(d => (d.driver_id === driverId) || (d.drivers && d.drivers.driver_id === driverId) || d.drivers?.driver_id === driverId || (d.drivers && Object.values(d.drivers).includes(driverId)));
+    // Actually filter by driver_id field
+    const toApprove = data.documents.filter(d => d.driver_id === driverId);
+    for (let doc of toApprove) {
+      await fetch(backend + "/admin/document/" + doc.id + "/verify", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-admin-secret": secret },
+        body: JSON.stringify({ status: "APPROVED" })
+      });
+    }
+    alert(\`Approved \${toApprove.length} docs for \${driverId} ✓\`);
+    loadDocs();
+    loadPending();
+  } catch(e) { alert("Error: " + e.message); }
+}
+
+function viewDriverDocs(driverId) {
+  showTab('docs');
+  loadDocs();
+}
+
+function approveDriver(driverId) {
+  if (!confirm(\`Verify driver \${driverId} (approve all docs)?\`)) return;
+  fetch(backend + \`/admin/api/drivers/\${driverId}/verify\`, { method: "POST" })
+    .then(r => r.json())
+    .then(d => { alert("Driver verified"); loadDrivers(); })
+    .catch(e => alert(e.message));
+}
+
+function loadLiveMap() {
+  document.getElementById('mapDiv').innerHTML = \`Live map - Drivers from /admin/api/drivers<br><small>Integrate Google Maps with driver lat/lng from Redis</small>\`;
+  loadDrivers().then(() => {
+    const live = allDrivers.filter(d => d.is_online || d.status === 'ONLINE');
+    document.getElementById('liveDriversList').innerHTML = live.map(d => \`<div>\${d.driver_id} - \${d.phone} - \${d.lat},\${d.lng} - \${d.vehicle_no}</div>\`).join('') || "No live drivers";
+  });
+}
+
+// Auto load
+loadDrivers();
+loadDocs();
+</script>
+</body>
+</html>
+`);
+});
+
+app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V96-ADMIN-V95-10DOCS-BADGE', supabase: !!supabase, timestamp: new Date().toISOString() }); });
 app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V91 FACE VERIFY + GOVT + RATING', admin:'/admin', login:'/driver/login' }));
 
 // ========== GOVT VERIFY V92 - OCR + EXPIRY + ADMIN MANUAL ==========
