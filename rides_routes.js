@@ -121,6 +121,11 @@ module.exports = function mountRides(app, ctx) {
       id: (data && data.id) || `MSG_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     };
   }
+  function emitChat(rideId, msg) {
+    const room = io.to(`ride_${rideId}`);
+    room.emit('ride_message', msg);
+    room.emit('ride:message', msg);
+  }
   function handleSocketMessage(data) {
     try {
       const rideId = data && (data.ride_id || data.rideId);
@@ -128,7 +133,7 @@ module.exports = function mountRides(app, ctx) {
       const msg = makeMsg(rideId, data);
       if (!msg || isDuplicate(rideId, msg.from, msg.text)) return;
       addMsg(rideId, msg);
-      io.to(`ride_${rideId}`).emit('ride_message', msg);
+      emitChat(rideId, msg);
     } catch (e) {
       console.log('socket message error', e.message);
     }
@@ -218,6 +223,12 @@ module.exports = function mountRides(app, ctx) {
     socket.on('join:ride', (rideId) => {
       try {
         const r = typeof rideId === 'string' ? rideId : rideId && (rideId.ride_id || rideId.rideId);
+        if (r && typeof r === 'string') socket.join(`ride_${r}`);
+      } catch (e) {}
+    });
+    socket.on('driver:join', (data) => {
+      try {
+        const r = data && (data.ride_id || data.rideId);
         if (r && typeof r === 'string') socket.join(`ride_${r}`);
       } catch (e) {}
     });
@@ -445,11 +456,11 @@ module.exports = function mountRides(app, ctx) {
     if (!msg) return res.status(400).json({ error: 'text required' });
     if (isDuplicate(rideId, msg.from, msg.text)) return res.json({ ok: true, delivered: true, duplicate: true, message: msg });
     addMsg(rideId, msg);
-    io.to(`ride_${rideId}`).emit('ride_message', msg);
+    emitChat(rideId, msg);
     res.json({ ok: true, delivered: true, message: msg });
   });
   app.get('/rides/:id/messages', authenticate, (req, res) => {
-    res.json({ ride_id: req.params.id, messages: chat.get(req.params.id) || [] });
+    res.json(chat.get(req.params.id) || []);
   });
 
   // ---------------------------------------------------------------- ratings

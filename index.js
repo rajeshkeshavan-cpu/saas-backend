@@ -21,7 +21,7 @@ const rides = new Map();
 global.onlineDrivers = {};
 const multer = require('multer');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10*1024*1024 } });
-const ALL_DOCS = ['SELFIE','DL','RC','AADHAAR','PERMIT','INSURANCE','POLICE','FITNESS'];
+const ALL_DOCS = ['SELFIE','DL','RC','AADHAAR','PERMIT','INSURANCE','POLICE','POLICE_VERIFICATION','BADGE','FITNESS','DL_FRONT','DL_BACK','RC_FRONT','RC_BACK','AADHAAR_FRONT','AADHAAR_BACK'];
 const JWT_SECRET = process.env.JWT_SECRET || 'urbanride_secret';
 let razorpayInstance = null;
 function authenticate(req,res,next){
@@ -1509,17 +1509,23 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
           publicUrl = urlData.publicUrl;
           uploadOk = true;
         }
-        // Try delete old then insert - avoids onConflict requirement
+        // V98: write row with progressive column fallback; report failure honestly
+        const nowIso = new Date().toISOString();
+        const variants = [
+          { driver_id: driverId, doc_type: docType, storage_path: fileName, file_path: fileName, file_url: publicUrl, status: 'UNDER_REVIEW', uploaded_at: nowIso },
+          { driver_id: driverId, doc_type: docType, storage_path: fileName, file_url: publicUrl, status: 'UNDER_REVIEW', uploaded_at: nowIso },
+          { driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: nowIso },
+          { driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'UNDER_REVIEW' }
+        ];
         try { await supabase.from('driver_documents').delete().eq('driver_id', driverId).eq('doc_type', docType); } catch(e){}
-        const { error: dbErr, data: dbData } = await supabase.from('driver_documents').insert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }).select();
-        if (dbErr) {
-          console.log("upload-any insert error", dbErr.message, "code", dbErr.code, "trying upsert fallback");
-          const { error: upErr } = await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: docType, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() });
-          if (upErr) console.log("upsert fallback error", upErr.message);
-          else console.log("upload-any upsert fallback ok", driverId, docType);
-        } else {
-          console.log("upload-any insert ok", driverId, docType, "id", dbData?.[0]?.id);
+        let saved = false, lastErr = '';
+        for (const row of variants) {
+          const { error: dbErr } = await supabase.from('driver_documents').insert(row);
+          if (!dbErr) { saved = true; break; }
+          lastErr = dbErr.message; console.log("upload-any insert error", dbErr.message, dbErr.code);
         }
+        if (!saved) return res.status(500).json({ ok: false, error: 'DB save failed: ' + lastErr, uploadOk });
+        console.log("upload-any saved", driverId, docType);
       } catch(e){
         console.log("upload-any db error", e.message);
         publicUrl = `local://${fileName}`;
