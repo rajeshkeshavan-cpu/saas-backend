@@ -1,0 +1,556 @@
+// rides_routes.js - the "marketplace" part of the server that connects riders and drivers:
+//   drivers online list, driver location, ride request / accept / arrive / start / complete / cancel,
+//   in-ride chat, ratings, and the live (socket.io) events both apps listen to.
+//
+// Restored from the V91 backup, with these changes:
+//   * /rides/request needs a logged-in customer and takes the fare from the locked quote (pricing.js)
+//   * the customer's secret trip PIN is never broadcast to other clients (the old code sent it to every driver)
+//   * stale drivers (no location for 90 s) are no longer listed as online
+//   * old unanswered requests expire instead of staying in drivers' lists forever
+//
+// Mounted from index.js:
+//   require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase });
+
+module.exports = function mountRides(app, ctx) {
+  const { io, redis, rides, customerAcc, pricing, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase } = ctx;
+
+  const TENANT = 'TENANT_01';
+  const RIDES_KEY = (t) => `tenant:${t || TENANT}:rides`;
+  const VEHICLES = ['AUTO', 'TAXI', 'TAXI_10_15L', 'TAXI_ABOVE_15L'];
+  const ACTIVE = ['REQUESTED', 'ACCEPTED', 'ARRIVED', 'STARTED'];
+  const FRESH_MS = 90 * 1000; // a driver counts as online if heard from in the last 90 s
+  const REQUEST_EXPIRY_MS = 3 * 60 * 1000; // unanswered requests are dropped after 3 min
+  const MAX_PIN_TRIES = 5;
+
+  global.onlineDrivers = global.onlineDrivers || {};
+
+  // ---------------------------------------------------------------- helpers
+  const last10 = (p) => String(p || '').replace(/\D/g, '').slice(-10);
+  const num = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  const validLatLng = (la, ln) => Number.isFinite(la) && Number.isFinite(ln) && Math.abs(la) <= 90 && Math.abs(ln) <= 180 && !(la === 0 && ln === 0);
+
+  // never include the secret trip PIN; has_pin tells the apps that one exists
+  function publicRide(ride) {
+    if (!ride) return ride;
+    const { customer_pin, pin_attempts, ...pub } = ride;
+    return { ...pub, has_pin: !!customer_pin };
+  }
+
+  async function saveRide(ride) {
+    rides.set(ride.ride_id, ride);
+    try {
+      await redis.hset(RIDES_KEY(ride.tenant_id), ride.ride_id, JSON.stringify(ride));
+    } catch (e) {
+      console.log('ride save to redis failed:', e.message); // memory copy still works
+    }
+  }
+
+  async function getRide(rideId) {
+    let r = rides.get(rideId);
+    if (r) return r;
+    try {
+      const data = await redis.hget(RIDES_KEY(TENANT), rideId);
+      if (data) {
+        r = JSON.parse(data);
+        rides.set(rideId, r);
+        return r;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  async function allRides() {
+    const merged = new Map();
+    try {
+      const all = await redis.hgetall(RIDES_KEY(TENANT));
+      Object.values(all || {}).forEach((v) => {
+        try {
+          const r = JSON.parse(v);
+          if (r && r.ride_id) merged.set(r.ride_id, r);
+        } catch (e) {}
+      });
+    } catch (e) {}
+    rides.forEach((r) => merged.set(r.ride_id, r)); // memory is newest
+    return Array.from(merged.values());
+  }
+
+  // a request nobody answered within 3 minutes is cancelled by the system
+  function expireIfStale(ride) {
+    if (ride && ride.status === 'REQUESTED' && Date.now() - Date.parse(ride.created_at) > REQUEST_EXPIRY_MS) {
+      ride.status = 'CANCELLED';
+      ride.cancelled_by = 'system';
+      ride.cancel_reason = 'No driver found';
+      ride.cancelled_at = new Date().toISOString();
+      saveRide(ride);
+      return true;
+    }
+    return false;
+  }
+
+  function emitRide(event, ride, alsoRoom = true) {
+    const pub = publicRide(ride);
+    io.emit(event, pub);
+    if (alsoRoom) io.to(`ride_${ride.ride_id}`).emit(event, pub);
+  }
+
+  // ---------------------------------------------------------------- chat
+  const chat = new Map(); // rideId -> [messages]
+  const dedup = new Map(); // hash -> time
+  function addMsg(rideId, msg) {
+    const list = chat.get(rideId) || [];
+    list.push(msg);
+    chat.set(rideId, list.slice(-50));
+  }
+  function isDuplicate(rideId, from, text) {
+    const hash = `${rideId}::${from}::${text.toLowerCase().trim()}`;
+    const now = Date.now();
+    const last = dedup.get(hash);
+    if (last && now - last < 3000) return true;
+    dedup.set(hash, now);
+    for (const [k, t] of dedup) if (now - t > 10000) dedup.delete(k);
+    return false;
+  }
+  function makeMsg(rideId, data) {
+    const text = String((data && data.text) || '').trim().slice(0, 500);
+    if (!text) return null;
+    return {
+      ride_id: rideId,
+      from: String((data && data.from) || 'driver').toLowerCase(),
+      text,
+      time: (data && data.time) || new Date().toISOString(),
+      id: (data && data.id) || `MSG_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    };
+  }
+  function handleSocketMessage(data) {
+    try {
+      const rideId = data && (data.ride_id || data.rideId);
+      if (!rideId) return;
+      const msg = makeMsg(rideId, data);
+      if (!msg || isDuplicate(rideId, msg.from, msg.text)) return;
+      addMsg(rideId, msg);
+      io.to(`ride_${rideId}`).emit('ride_message', msg);
+    } catch (e) {
+      console.log('socket message error', e.message);
+    }
+  }
+
+  // ---------------------------------------------------------------- driver location
+  // Same switch you already use on Render: REQUIRE_VERIFIED_DRIVERS=true
+  const verifiedCache = new Map(); // driver_id -> { ok, at }
+  async function driverAllowed(driverId) {
+    if (String(process.env.REQUIRE_VERIFIED_DRIVERS || '').toLowerCase() !== 'true' || !supabase) return true;
+    const hit = verifiedCache.get(driverId);
+    if (hit && Date.now() - hit.at < 60000) return hit.ok;
+    try {
+      const { data, error } = await supabase.from('drivers').select('status').eq('driver_id', driverId).maybeSingle();
+      if (error) return true; // if the check itself fails, do not throw drivers offline
+      const ok = !!data && String(data.status).toUpperCase() === 'VERIFIED';
+      verifiedCache.set(driverId, { ok, at: Date.now() });
+      return ok;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  async function setDriverLocation(tenant, driver_id, lat, lng) {
+    global.onlineDrivers[driver_id] = { driver_id, lat, lng, last_seen: Date.now(), online: true };
+    try {
+      await redis.hset(`driver:${driver_id}:location`, { lat, lng, updated_at: Date.now() });
+      await redis.expire(`driver:${driver_id}:location`, 120);
+      await redis.geoadd(`tenant:${tenant || TENANT}:drivers:geo`, lng, lat, driver_id);
+    } catch (e) {
+      console.log('location redis error', e.message); // in-memory list still works
+    }
+  }
+
+  app.post('/driver/location', async (req, res) => {
+    const b = req.body || {};
+    const driver_id = String(b.driver_id || '').trim();
+    const lat = num(b.lat);
+    const lng = num(b.lng);
+    if (!driver_id || !validLatLng(lat, lng)) return res.status(400).json({ error: 'Missing or invalid location' });
+    if (!(await driverAllowed(driver_id))) return res.status(403).json({ error: 'Driver not verified' });
+    await setDriverLocation(TENANT, driver_id, lat, lng);
+    res.json({ success: true });
+  });
+
+  app.get('/drivers', async (req, res) => {
+    const now = Date.now();
+    const out = new Map();
+    for (const id of Object.keys(global.onlineDrivers)) {
+      const d = global.onlineDrivers[id];
+      if (!d) continue;
+      if (now - Number(d.last_seen || 0) > FRESH_MS) {
+        if (now - Number(d.last_seen || 0) > 10 * 60 * 1000) delete global.onlineDrivers[id]; // forget long-gone drivers
+        continue;
+      }
+      out.set(id, { driver_id: id, lat: Number(d.lat), lng: Number(d.lng), last_seen: d.last_seen, online: true });
+    }
+    try {
+      // after a server restart the memory list is empty, redis still has drivers heard from in the last 2 min
+      const keys = await redis.keys('driver:*:location');
+      for (const key of keys) {
+        const id = key.split(':')[1];
+        if (out.has(id)) continue;
+        const d = await redis.hgetall(key);
+        const seen = Number(d && d.updated_at);
+        if (d && d.lat && now - seen <= FRESH_MS) out.set(id, { driver_id: id, lat: Number(d.lat), lng: Number(d.lng), last_seen: seen, online: true });
+      }
+    } catch (e) {}
+    res.json(Array.from(out.values()));
+  });
+
+  // ---------------------------------------------------------------- sockets
+  io.on('connection', (socket) => {
+    socket.on('driver:location:update', async (data) => {
+      try {
+        const driver_id = String((data && data.driver_id) || '').trim();
+        const lat = num(data && data.lat);
+        const lng = num(data && data.lng);
+        if (!driver_id || !validLatLng(lat, lng)) return;
+        if (!(await driverAllowed(driver_id))) return;
+        await setDriverLocation((data && data.tenant_id) || TENANT, driver_id, lat, lng);
+        io.emit('driver:location', { driver_id, lat, lng });
+      } catch (e) {
+        console.log('socket location error', e.message);
+      }
+    });
+    socket.on('join:ride', (rideId) => {
+      try {
+        const r = typeof rideId === 'string' ? rideId : rideId && (rideId.ride_id || rideId.rideId);
+        if (r && typeof r === 'string') socket.join(`ride_${r}`);
+      } catch (e) {}
+    });
+    socket.on('ride_message', handleSocketMessage);
+    socket.on('ride:message', handleSocketMessage);
+  });
+
+  // ---------------------------------------------------------------- ride request
+  const normPoint = (p) => {
+    if (!p) return null;
+    const lat = num(p.lat);
+    const lng = num(p.lng);
+    if (!validLatLng(lat, lng)) return null;
+    return { lat, lng, address: p.address ? String(p.address).slice(0, 200) : undefined };
+  };
+
+  app.post('/rides/request', async (req, res) => {
+    try {
+      const cust = customerAcc && (await customerAcc.customerFromReq(req));
+      if (!cust) return res.status(401).json({ error: 'Please log in again' });
+
+      const b = req.body || {};
+      const from = normPoint(b.from);
+      const to = normPoint(b.to);
+      if (!from || !to) return res.status(400).json({ error: 'Pickup and drop are required' });
+      const vehicle = String(b.vehicle_type || 'TAXI').toUpperCase();
+      if (!VEHICLES.includes(vehicle)) return res.status(400).json({ error: 'Unknown vehicle type' });
+
+      // double tap protection: same customer asked in the last 3 minutes and nobody has answered yet
+      const mine = Array.from(rides.values()).find(
+        (r) => r.customer_id === cust.customer_id && r.status === 'REQUESTED' && Date.now() - Date.parse(r.created_at) < REQUEST_EXPIRY_MS
+      );
+      if (mine) return res.json({ success: true, duplicate: true, ride: mine });
+
+      // fare: the locked quote wins; otherwise fall back to what the app sent (older app / expired quote)
+      let fare, breakdown, distance, fareSource;
+      const quote = b.quote_id && pricing && pricing.takeQuote ? await pricing.takeQuote(redis, b.quote_id, cust.customer_id) : null;
+      if (quote && quote.vehicle_type === vehicle) {
+        fare = Number(quote.total);
+        breakdown = quote.breakdown || null;
+        distance = Number(quote.distance_km);
+        fareSource = 'quote';
+      } else {
+        const cf = num(b.fare);
+        const cd = num(b.distance_km);
+        if (!(cf >= 20 && cf <= 5000) || !(cd > 0 && cd <= 150)) return res.status(400).json({ error: 'Please get fare quote first' });
+        fare = Math.round(cf);
+        breakdown = b.fare_breakdown || null;
+        distance = cd;
+        fareSource = 'client';
+        console.log(`Fare for ${cust.customer_id} taken from the app (no valid quote): Rs ${fare}`);
+      }
+
+      let ride_id = `RIDE_${Date.now()}`;
+      while (rides.has(ride_id)) ride_id += 'x';
+      const other = b.booked_for_other === true;
+      const stops = Array.isArray(b.stops) ? b.stops.map(normPoint).filter(Boolean).slice(0, 5) : [];
+      const ride = {
+        ride_id,
+        tenant_id: TENANT,
+        customer_id: cust.customer_id,
+        customer_name: cust.name || null,
+        customer_phone: cust.phone,
+        customer_pin: String(crypto.randomInt(1000, 10000)),
+        from,
+        to,
+        stops,
+        stop_count: stops.length,
+        distance_km: distance,
+        eta_min: num(b.eta_min) || null,
+        fare,
+        fare_breakdown: breakdown,
+        fare_source: fareSource,
+        vehicle_type: vehicle,
+        booked_for_other: other,
+        passenger_name: other ? String(b.passenger_name || '').slice(0, 80) || null : null,
+        passenger_phone: other ? String(b.passenger_phone || '').slice(0, 20) || cust.phone : cust.phone,
+        status: 'REQUESTED',
+        driver_id: null,
+        created_at: new Date().toISOString(),
+      };
+      await saveRide(ride);
+      console.log(`Ride ${ride_id} Rs ${fare} (${fareSource}) ${vehicle} for ${cust.customer_id}`);
+      io.emit('ride:request', publicRide(ride));
+      res.json({ success: true, ride }); // the requesting customer gets the PIN, nobody else does
+    } catch (e) {
+      console.error('rides/request error', e);
+      res.status(500).json({ error: 'Could not request the ride. Try again.' });
+    }
+  });
+
+  // ---------------------------------------------------------------- ride lifecycle
+  async function withRide(req, res) {
+    const ride = await getRide(req.params.id);
+    if (!ride) {
+      res.status(404).json({ error: 'Ride not found' });
+      return null;
+    }
+    expireIfStale(ride);
+    return ride;
+  }
+
+  app.post('/rides/:id/accept', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    const driver_id = String((req.body || {}).driver_id || '').trim();
+    if (!driver_id) return res.status(400).json({ error: 'driver_id required' });
+    if (ride.status !== 'REQUESTED') return res.status(409).json({ error: 'Ride already taken or cancelled' });
+    // no await between the check above and the change below, so two drivers cannot both win
+    ride.status = 'ACCEPTED';
+    ride.driver_id = driver_id;
+    ride.accepted_at = new Date().toISOString();
+    await saveRide(ride);
+    emitRide('ride:accepted', ride);
+    res.json({ success: true, ride }); // the accepting driver needs the full ride to navigate
+  });
+
+  app.post('/rides/:id/decline', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    // a driver saying no does not end the customer's request; only tell the customer if it was already assigned to this driver
+    const driver_id = String((req.body || {}).driver_id || '');
+    if (ride.status === 'ACCEPTED' && ride.driver_id === driver_id) {
+      ride.status = 'DECLINED';
+      await saveRide(ride);
+      emitRide('ride:declined', ride);
+    }
+    res.json({ success: true });
+  });
+
+  app.post('/rides/:id/cancel', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    if (ride.status === 'COMPLETED') return res.status(409).json({ error: 'Ride already completed' });
+    if (ride.status !== 'CANCELLED') {
+      const b = req.body || {};
+      ride.status = 'CANCELLED';
+      ride.cancelled_by = String(b.cancelled_by || 'unknown').slice(0, 20);
+      ride.cancel_reason = String(b.reason || 'No reason').slice(0, 200);
+      ride.cancelled_at = new Date().toISOString();
+      await saveRide(ride);
+      chat.delete(ride.ride_id);
+      emitRide('ride:cancelled', ride);
+    }
+    res.json({ success: true, ride: publicRide(ride) });
+  });
+
+  app.post('/rides/:id/arrived', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    if (ride.status !== 'ACCEPTED' && ride.status !== 'ARRIVED') return res.status(409).json({ error: `Ride is ${ride.status}` });
+    ride.status = 'ARRIVED';
+    ride.arrived_at = ride.arrived_at || new Date().toISOString();
+    await saveRide(ride);
+    emitRide('ride:arrived', ride);
+    res.json({ success: true, ride: publicRide(ride) });
+  });
+
+  app.post('/rides/:id/start', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    if (ride.status === 'STARTED') return res.json({ success: true, ride: publicRide(ride) });
+    if (ride.status !== 'ACCEPTED' && ride.status !== 'ARRIVED') return res.status(409).json({ error: `Ride is ${ride.status}` });
+    const pin = String((req.body || {}).pin || '');
+    if ((ride.pin_attempts || 0) >= MAX_PIN_TRIES) return res.status(429).json({ error: 'Too many wrong PINs. Ask the customer to cancel and book again.' });
+    if (!pin || pin !== String(ride.customer_pin)) {
+      ride.pin_attempts = (ride.pin_attempts || 0) + 1;
+      await saveRide(ride);
+      return res.status(400).json({ error: 'Wrong PIN. Ask the customer for their trip PIN.' });
+    }
+    ride.status = 'STARTED';
+    ride.started_at = new Date().toISOString();
+    await saveRide(ride);
+    emitRide('ride:started', ride);
+    res.json({ success: true, ride: publicRide(ride) });
+  });
+
+  app.post('/rides/:id/complete', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    if (ride.status === 'CANCELLED') return res.status(409).json({ error: 'Ride was cancelled' });
+    if (ride.status !== 'COMPLETED') {
+      const b = req.body || {};
+      ride.status = 'COMPLETED';
+      ride.completed_at = new Date().toISOString();
+      if (b.payment_status) ride.payment_status = String(b.payment_status).slice(0, 20);
+      await saveRide(ride);
+      chat.delete(ride.ride_id);
+      emitRide('ride:completed', ride);
+    }
+    res.json({ success: true, ride: publicRide(ride) });
+  });
+
+  app.get('/rides/:id', async (req, res) => {
+    const ride = await getRide(req.params.id);
+    if (!ride) return res.status(404).json({ error: 'Not found' });
+    expireIfStale(ride);
+    res.json(publicRide(ride));
+  });
+
+  // list: the driver app polls this every 2 s without a token, so it stays open, but the trip PIN is never included
+  app.get('/rides', async (req, res) => {
+    try {
+      const q = req.query || {};
+      let list = await allRides();
+      list.forEach(expireIfStale);
+      if (q.customer_phone) list = list.filter((r) => last10(r.customer_phone) === last10(q.customer_phone));
+      if (q.driver_id) list = list.filter((r) => r.driver_id === String(q.driver_id));
+      if (q.status) {
+        const want = String(q.status).toUpperCase().split(',');
+        list = list.filter((r) => want.includes(String(r.status).toUpperCase()));
+      }
+      list.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+      const limit = Math.min(Math.max(parseInt(q.limit, 10) || 300, 1), 1000);
+      res.json(list.slice(0, limit).map(publicRide));
+    } catch (e) {
+      res.json(Array.from(rides.values()).map(publicRide));
+    }
+  });
+
+  // ---------------------------------------------------------------- chat over HTTP
+  app.post('/rides/:id/message', authenticate, (req, res) => {
+    const rideId = req.params.id;
+    const msg = makeMsg(rideId, req.body);
+    if (!msg) return res.status(400).json({ error: 'text required' });
+    if (isDuplicate(rideId, msg.from, msg.text)) return res.json({ ok: true, delivered: true, duplicate: true, message: msg });
+    addMsg(rideId, msg);
+    io.to(`ride_${rideId}`).emit('ride_message', msg);
+    res.json({ ok: true, delivered: true, message: msg });
+  });
+  app.get('/rides/:id/messages', authenticate, (req, res) => {
+    res.json({ ride_id: req.params.id, messages: chat.get(req.params.id) || [] });
+  });
+
+  // ---------------------------------------------------------------- ratings
+  app.post('/rides/:id/rating', async (req, res) => {
+    const ride = await getRide(req.params.id);
+    if (!ride) return res.status(404).json({ error: 'Ride not found' });
+    const b = req.body || {};
+    const rating = Math.round(num(b.rating));
+    if (!(rating >= 1 && rating <= 5)) return res.status(400).json({ error: 'Rating must be 1 to 5' });
+    if (ride.status !== 'COMPLETED') return res.status(409).json({ error: 'You can rate a ride after it is completed' });
+    // the customer app sends no token for this call, so match the phone number on the ride
+    if (last10(b.customer_phone) !== last10(ride.customer_phone)) return res.status(403).json({ error: 'Not your ride' });
+    if (!ride.rating) {
+      ride.rating = rating;
+      ride.rated_at = new Date().toISOString();
+      await saveRide(ride);
+    }
+    res.json({ success: true, rating: ride.rating });
+  });
+
+  app.get('/drivers/:id/ratings', async (req, res) => {
+    try {
+      const list = (await allRides()).filter((r) => r.driver_id === req.params.id && Number(r.rating) >= 1);
+      const out = { driver_id: req.params.id, rating_count: list.length, rating_avg: 0, ratings: list.map((r) => ({ ride_id: r.ride_id, rating: r.rating, at: r.rated_at })) };
+      [1, 2, 3, 4, 5].forEach((n) => (out[`rating_${n}_count`] = list.filter((r) => Number(r.rating) === n).length));
+      if (list.length) out.rating_avg = Math.round((list.reduce((s, r) => s + Number(r.rating), 0) / list.length) * 100) / 100;
+      res.json(out);
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ---------------------------------------------------------------- only add these if another file has not already
+  const has = (method, path) =>
+    !!(app._router && app._router.stack.some((l) => l.route && l.route.path === path && l.route.methods && l.route.methods[method]));
+
+  if (!has('get', '/driver/profile')) {
+    app.get('/driver/profile', async (req, res) => {
+      try {
+        const token = (req.headers.authorization || '').replace('Bearer ', '').trim();
+        let decoded;
+        try { decoded = jwt.verify(token, JWT_SECRET); } catch (e) { return res.status(401).json({ error: 'Please log in again' }); }
+        const { data, error } = await supabase.from('drivers').select('*').eq('driver_id', decoded.driver_id).maybeSingle();
+        if (error) return res.status(500).json({ error: error.message });
+        if (!data) return res.status(404).json({ error: 'Driver not found' });
+        const { pin_hash, ...driver } = data; // never send the PIN hash to the phone
+        res.json({ driver, upi_id: driver.upi_id || '' });
+      } catch (e) {
+        res.status(500).json({ error: e.message });
+      }
+    });
+  }
+
+  if (!has('post', '/rider/payment/order')) {
+    app.post('/rider/payment/order', async (req, res) => {
+      try {
+        const { ride_id, amount } = req.body || {};
+        const rupees = num(amount);
+        if (!(rupees > 0)) return res.status(400).json({ error: 'amount required' });
+        const rzp = getRazorpay();
+        if (!rzp) return res.status(503).json({ error: 'Payments are not configured' });
+        const receipt = `ride_${String(ride_id || '').substring(0, 20)}_${Date.now()}`.substring(0, 40);
+        const order = await rzp.orders.create({ amount: Math.round(rupees * 100), currency: 'INR', receipt, notes: { ride_id: String(ride_id || '') } });
+        res.json({ order_id: order.id, amount: order.amount, currency: order.currency, receipt: order.receipt, key_id: process.env.RAZORPAY_KEY_ID, ride_id });
+      } catch (e) {
+        res.status(500).json({ error: e.message });
+      }
+    });
+  }
+
+  if (!has('post', '/rider/payment/verify')) {
+    app.post('/rider/payment/verify', async (req, res) => {
+      try {
+        const b = req.body || {};
+        const secret = process.env.RAZORPAY_KEY_SECRET;
+        if (!secret) return res.status(503).json({ success: false, error: 'Payments are not configured' });
+        if (!b.razorpay_order_id || !b.razorpay_payment_id || !b.razorpay_signature) return res.status(400).json({ success: false, error: 'Missing payment details' });
+        const expected = crypto.createHmac('sha256', secret).update(`${b.razorpay_order_id}|${b.razorpay_payment_id}`).digest('hex');
+        const a = Buffer.from(expected);
+        const c = Buffer.from(String(b.razorpay_signature));
+        if (a.length !== c.length || !crypto.timingSafeEqual(a, c)) return res.status(400).json({ success: false, error: 'Payment could not be verified' });
+        const ride = b.ride_id ? await getRide(String(b.ride_id)) : null;
+        if (ride) {
+          ride.payment_status = 'PAID';
+          ride.payment_id = b.razorpay_payment_id;
+          ride.paid_at = new Date().toISOString();
+          await saveRide(ride);
+        }
+        res.json({ success: true });
+      } catch (e) {
+        res.status(500).json({ success: false, error: e.message });
+      }
+    });
+  }
+
+  // memory housekeeping: finished rides older than a day leave memory (they stay in redis)
+  setInterval(() => {
+    const cutoff = Date.now() - 24 * 3600 * 1000;
+    for (const [id, r] of rides) if (!ACTIVE.includes(r.status) && Date.parse(r.created_at) < cutoff) rides.delete(id);
+    for (const [id, d] of Object.entries(global.onlineDrivers)) if (Date.now() - Number(d.last_seen || 0) > 10 * 60 * 1000) delete global.onlineDrivers[id];
+  }, 10 * 60 * 1000).unref();
+
+  console.log('rides_routes mounted: drivers, location, rides, chat, ratings');
+};

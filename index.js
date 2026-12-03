@@ -61,7 +61,9 @@ try {
   const razorModule = require('./razorpay');
   if (razorModule && typeof razorModule === 'function') { razorModule(app, { supabase, redis, io }); console.log('✅ razorpay.js mounted'); }
 } catch(e) { console.log('razorpay.js not mounted:', e.message); }
-try { require('./customer_auth')(app, { supabase, jwt, bcrypt, crypto, JWT_SECRET }); } catch(e) { console.log('customer_auth not mounted:', e.message); }
+// Customer sign up / login (uses the existing customers table; also gives pricing.js and rides_routes.js the logged-in customer)
+let customerAcc = null;
+try { customerAcc = require('./customer_accounts'); customerAcc(app); console.log('✅ customer_accounts mounted'); } catch(e) { console.log('customer_accounts not mounted:', e.message); }
 function getDriverIdFromToken(token) {
   if (!token) return null;
   try { const decoded = jwt.verify(token, JWT_SECRET); if (decoded && decoded.driver_id) return decoded.driver_id; } catch(e) {}
@@ -1653,6 +1655,11 @@ app.get('/driver/subscription/status', authenticate, async (req, res) => {
   }
 });
 
+
+// ===== Fares and rides (drivers online, driver location, ride request/accept/complete, chat, ratings) =====
+let pricingMod = null;
+try { pricingMod = require('./pricing'); pricingMod(app, { redis, customerAcc, rides: () => Array.from(rides.values()) }); console.log('✅ pricing.js mounted'); } catch(e) { console.log('pricing.js not mounted:', e.message); }
+try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => console.log(`✅ Backend V97 FIX RAZORPAY AMOUNT + DRIVER/ME + GOVT + RATING - PORT ${PORT}`));
