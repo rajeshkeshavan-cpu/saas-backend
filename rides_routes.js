@@ -422,6 +422,74 @@ module.exports = function mountRides(app, ctx) {
     res.json({ success: true, ride: publicRide(ride) });
   });
 
+  // ---------------------------------------------------------------- stop the trip early (customer asked / vehicle issue)
+  const STOP_REASONS = { CUSTOMER_REQUEST: 'Customer asked to stop', VEHICLE_ISSUE: 'Vehicle issue' };
+  const kmBetween = (a, b) => {
+    const R = 6371, rad = (d) => (d * Math.PI) / 180;
+    const dLa = rad(b.lat - a.lat), dLn = rad(b.lng - a.lng);
+    const h = Math.sin(dLa / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLn / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  };
+  // fare for the distance actually covered: share of the full distance, never below the base fare, never above the booked fare
+  function partialFare(ride, lat, lng) {
+    const full = Number(ride.fare) || 0;
+    const dist = Number(ride.distance_km) || 0;
+    const from = ride.from && { lat: Number(ride.from.lat), lng: Number(ride.from.lng) };
+    if (!(full > 0) || !(dist > 0) || !from || !validLatLng(from.lat, from.lng) || !validLatLng(lat, lng)) return full;
+    const covered = Math.min(dist, kmBetween(from, { lat, lng }) * 1.25); // road factor
+    const base = Number(ride.fare_breakdown && ride.fare_breakdown.base_fare) || 0;
+    return Math.round(Math.min(full, Math.max(full * (covered / dist), base)));
+  }
+  async function finishEarly(ride, reason, fare) {
+    ride.original_fare = ride.fare;
+    ride.fare = fare;
+    ride.ended_early = true;
+    ride.stop_reason = reason;
+    ride.stop_request = null;
+    ride.status = 'COMPLETED';
+    ride.completed_at = new Date().toISOString();
+    await saveRide(ride);
+    chat.delete(ride.ride_id);
+    emitRide('ride:completed', ride);
+  }
+
+  app.post('/rides/:id/stop-request', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    const b = req.body || {};
+    if (String(b.driver_id || '') !== String(ride.driver_id || '')) return res.status(403).json({ error: 'Not your ride' });
+    if (ride.status === 'COMPLETED') return res.json({ success: true, done: true, ride: publicRide(ride) });
+    if (ride.status !== 'STARTED') return res.status(409).json({ error: `Ride is ${ride.status}` });
+    const reason = String(b.reason || '').toUpperCase();
+    if (!STOP_REASONS[reason]) return res.status(400).json({ error: 'Unknown reason' });
+    const fare = partialFare(ride, num(b.lat), num(b.lng));
+    if (reason === 'VEHICLE_ISSUE') {
+      await finishEarly(ride, reason, fare);
+      return res.json({ success: true, done: true, fare, ride: publicRide(ride) });
+    }
+    ride.stop_request = { reason, label: STOP_REASONS[reason], fare, at: new Date().toISOString() };
+    await saveRide(ride);
+    emitRide('ride:stop_request', ride);
+    res.json({ success: true, done: false, pending: true, fare, ride: publicRide(ride) });
+  });
+
+  app.post('/rides/:id/stop-confirm', async (req, res) => {
+    const ride = await withRide(req, res);
+    if (!ride) return;
+    const cust = customerAcc && (await customerAcc.customerFromReq(req));
+    if (!cust || cust.customer_id !== ride.customer_id) return res.status(401).json({ error: 'Please log in again' });
+    if (ride.status === 'COMPLETED') return res.json({ success: true, done: true, ride: publicRide(ride) });
+    if (ride.status !== 'STARTED' || !ride.stop_request) return res.status(409).json({ error: 'No stop request pending' });
+    if ((req.body || {}).approve === true) {
+      await finishEarly(ride, ride.stop_request.reason, ride.stop_request.fare);
+    } else {
+      ride.stop_request = null;
+      await saveRide(ride);
+      emitRide('ride:stop_declined', ride);
+    }
+    res.json({ success: true, ride: publicRide(ride) });
+  });
+
   app.get('/rides/:id', async (req, res) => {
     const ride = await getRide(req.params.id);
     if (!ride) return res.status(404).json({ error: 'Not found' });
