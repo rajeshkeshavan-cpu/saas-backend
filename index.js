@@ -497,8 +497,8 @@ app.post('/razorpay/create-order', async (req, res) => {
     const driverId = getDriverIdFromToken(rawAuth);
     const { amount, currency, plan_id, notes } = req.body;
     
-    const keyId = process.env.RAZORPAY_KEY_ID || 'rzp_live_U37VuI9D706iYj';
-    const keySecret = process.env.RAZORPAY_KEY_SECRET || 'jd2s1oIoMAbezZHtpm4X1Z2E';
+    const keyId = process.env.RAZORPAY_KEY_ID;
+    const keySecret = process.env.RAZORPAY_KEY_SECRET;
     
     const orderData = JSON.stringify({
       amount: amount, // in paise, e.g. 2500 for Rs 25
