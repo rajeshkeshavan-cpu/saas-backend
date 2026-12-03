@@ -61,6 +61,7 @@ try {
   const razorModule = require('./razorpay');
   if (razorModule && typeof razorModule === 'function') { razorModule(app, { supabase, redis, io }); console.log('✅ razorpay.js mounted'); }
 } catch(e) { console.log('razorpay.js not mounted:', e.message); }
+try { require('./customer_auth')(app, { supabase, jwt, bcrypt, crypto, JWT_SECRET }); } catch(e) { console.log('customer_auth not mounted:', e.message); }
 function getDriverIdFromToken(token) {
   if (!token) return null;
   try { const decoded = jwt.verify(token, JWT_SECRET); if (decoded && decoded.driver_id) return decoded.driver_id; } catch(e) {}
