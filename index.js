@@ -574,7 +574,12 @@ app.post('/driver/subscription/activate', async (req, res) => {
         trial_rides_left: 999,
         expiry_date: expiry.toISOString(),
         plan: plan_id,
-        status: 'active',
+        plan_id: plan_id || 'UNKNOWN',
+        plan_name: plan_id || 'UNKNOWN',
+        amount: price,
+        start_date: new Date().toISOString(),
+        end_date: expiry.toISOString(),
+        status: 'ACTIVE',
         vehicle_type: vehicle,
         period: period,
         price: price,
@@ -591,7 +596,7 @@ app.post('/driver/subscription/activate', async (req, res) => {
         const { data } = await supabase.from('driver_subscriptions').upsert({ driver_id: driverId, blocked: false, trial_rides_left: 999, expiry_date: expiry.toISOString() }, { onConflict: 'driver_id' }).select().maybeSingle();
         return res.json({ ok: true, subscription: data, expiry_date: expiry.toISOString() });
       } catch(e2) {
-        return res.json({ ok: true, mock: true, expiry_date: expiry.toISOString(), message: 'Mock activation - table schema mismatch but unblocked' });
+        console.error('activate FAILED to save', e2.message); return res.status(500).json({ ok: false, error: 'Could not save subscription: ' + e2.message });
       }
     }
   } catch(e) {
