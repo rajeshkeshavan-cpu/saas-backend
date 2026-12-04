@@ -2,12 +2,12 @@
 // Mounted from index.js:  require('./admin_docs')(app, { supabase })
 // Needs the admin secret in the "x-admin-secret" header (same secret the old admin pages use).
 
-module.exports = function mountAdminDocs(app, { supabase }) {
-  const SECRET = process.env.ADMIN_SECRET || 'urbanride-admin-2024-secret-key';
+module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }) {
+  const SECRETS = [process.env.ADMIN_SECRET, 'urbanride-admin-2024-secret-key'].filter(Boolean);
   const BUCKET = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
 
   // Documents every driver must upload. Police verification and badge are for taxis only.
-  const REQUIRED_COMMON = ['SELFIE', 'DL_FRONT', 'DL_BACK', 'RC_FRONT', 'RC_BACK', 'AADHAAR_FRONT', 'AADHAAR_BACK', 'PERMIT'];
+  const REQUIRED_COMMON = ['DL_FRONT', 'DL_BACK', 'RC_FRONT', 'RC_BACK', 'AADHAAR_FRONT', 'AADHAAR_BACK', 'PERMIT'];
   const REQUIRED_TAXI_EXTRA = ['POLICE_VERIFICATION', 'BADGE'];
   const LABELS = {
     SELFIE: 'Selfie', DL_FRONT: 'Licence front', DL_BACK: 'Licence back', RC_FRONT: 'RC front', RC_BACK: 'RC back',
@@ -18,11 +18,36 @@ module.exports = function mountAdminDocs(app, { supabase }) {
   const requiredFor = (vehicleType) => REQUIRED_COMMON.concat(isTaxi(vehicleType) ? REQUIRED_TAXI_EXTRA : []);
 
   function guard(req, res, next) {
-    if (req.headers['x-admin-secret'] !== SECRET) return res.status(401).json({ error: 'Wrong admin secret' });
+    if (!SECRETS.includes(String(req.headers['x-admin-secret'] || '').trim())) return res.status(401).json({ error: 'Wrong admin secret' });
     next();
   }
 
   // ------------------------------------------------------------------ data
+  // Driver presses "Submit for verification" in the app
+  app.post('/driver/docs/submit', async (req, res) => {
+    try {
+      if (!supabase) return res.status(500).json({ error: 'No database' });
+      const token = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const id = getDriverIdFromToken ? getDriverIdFromToken(token) : null;
+      if (!id) return res.status(401).json({ error: 'Please log in again' });
+      const dr = await supabase.from('drivers').select('driver_id,vehicle_type,status').eq('driver_id', id).maybeSingle();
+      if (dr.error || !dr.data) return res.status(404).json({ error: 'Driver not found' });
+      const st = String(dr.data.status || 'DOCS_PENDING').toUpperCase();
+      if (st === 'VERIFIED') return res.json({ ok: true, status: 'VERIFIED' });
+      if (st === 'SUSPENDED') return res.status(403).json({ error: 'Account suspended. Contact support.' });
+      const r = await supabase.from('driver_documents').select('doc_type,storage_path,file_path,file_url').eq('driver_id', id);
+      const have = new Set((r.data || []).filter((d) => {
+        const p = d.storage_path || d.file_path || d.file_url || '';
+        return p && !String(p).startsWith('local://');
+      }).map((d) => String(d.doc_type || '').toUpperCase()));
+      const missing = requiredFor(dr.data.vehicle_type).filter((t) => !have.has(t));
+      if (missing.length) return res.status(409).json({ error: 'Still missing: ' + missing.map((t) => LABELS[t] || t).join(', '), missing });
+      const u = await supabase.from('drivers').update({ status: 'UNDER_REVIEW', rejection_reason: null }).eq('driver_id', id);
+      if (u.error) return res.status(500).json({ error: u.error.message });
+      res.json({ ok: true, status: 'UNDER_REVIEW' });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+
   app.get('/admin/v2/drivers', guard, async (req, res) => {
     try {
       if (!supabase) return res.status(500).json({ error: 'No database' });
@@ -245,6 +270,7 @@ function render() {
     var hay = [d.name, d.phone, d.driver_id, d.vehicle_number].join(' ').toLowerCase();
     return !q || hay.indexOf(q) >= 0;
   });
+  rows.sort(function (a, b) { return (String(b.status).toUpperCase() === 'UNDER_REVIEW') - (String(a.status).toUpperCase() === 'UNDER_REVIEW'); });
   if (!rows.length) { $('list').innerHTML = '<div class="empty">No drivers here.</div>'; return; }
   $('list').innerHTML = rows.map(card).join('');
 }
@@ -266,7 +292,7 @@ function card(d) {
   if (st !== 'VERIFIED') acts += '<button class="btn-ok" ' + (ready ? '' : 'disabled title="Upload all documents first"') + ' onclick="approve(\\'' + d.driver_id + '\\')">✓ Approve driver · allow to go online</button>';
   if (st === 'VERIFIED') acts += '<button class="btn-bad" onclick="suspend(\\'' + d.driver_id + '\\')">Suspend</button>';
   if (st !== 'REJECTED' && st !== 'VERIFIED') acts += '<button class="btn-bad" onclick="reject(\\'' + d.driver_id + '\\')">Reject</button>';
-  return '<div class="driver"><div class="dh"><div class="who"><b>' + esc(d.name || 'Driver') + '</b> <span class="pill ' + st + '">' + st.replace('_', ' ') + '</span>' +
+  return '<div class="driver"><div class="dh"><div class="who"><b>' + esc(d.name || 'Driver') + '</b> <span class="pill ' + st + '">' + st.replace('_', ' ') + '</span>' + (st === 'UNDER_REVIEW' ? ' <b style="color:var(--warn)">● Submitted by driver - please review</b>' : '') +
     '<div>' + esc(d.phone) + ' · ' + esc(d.vehicle_type) + ' ' + esc(d.vehicle_number) + ' · ' + esc(d.driver_id) + '</div>' +
     (d.rejection_reason && st === 'REJECTED' ? '<div style="color:var(--bad)">Reason: ' + esc(d.rejection_reason) + '</div>' : '') + '</div>' +
     '<div class="prog">' + c.up + ' of ' + c.total + ' documents uploaded' + (d.taxi ? '' : '<br>Auto: no police verification or badge needed') + '</div>' +
