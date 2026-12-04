@@ -186,6 +186,7 @@ module.exports = function mountRides(app, ctx) {
     const lat = num(b.lat);
     const lng = num(b.lng);
     if (!driver_id || !validLatLng(lat, lng)) return res.status(400).json({ error: 'Missing or invalid location' });
+    { const a = await actorOf(req); if (!(a.role === 'admin' || (a.role === 'driver' && a.id === driver_id))) { console.log(`RIDE-AUTH ${ENFORCE() ? 'BLOCKED' : 'would block'} POST /driver/location role=${a.role || 'none'}`); if (ENFORCE()) return res.status(a.role ? 403 : 401).json({ error: 'Please log in again' }); } }
     if (!(await driverAllowed(driver_id))) return res.status(403).json({ error: 'Driver not verified' });
     await setDriverLocation(TENANT, driver_id, lat, lng);
     res.json({ success: true });
@@ -343,10 +344,53 @@ module.exports = function mountRides(app, ctx) {
     return ride;
   }
 
+  // ---------------------------------------------------------------- who is calling?
+  // RIDES_AUTH_ENFORCE=true on Render turns the checks on. While it is not "true" the server only logs
+  // "would block ..." lines, so old app versions keep working while you update the apps.
+  const ENFORCE = () => String(process.env.RIDES_AUTH_ENFORCE || '').toLowerCase() === 'true';
+  const isAdminReq = (req) => !!process.env.ADMIN_SECRET && String((req.headers && req.headers['x-admin-secret']) || '').trim() === process.env.ADMIN_SECRET;
+  async function actorOf(req) {
+    if (isAdminReq(req)) return { role: 'admin' };
+    try {
+      const tok = String((req.headers && req.headers.authorization) || '').replace(/^Bearer\s+/i, '').trim();
+      if (tok) {
+        const d = jwt.verify(tok, JWT_SECRET);
+        if (d && d.driver_id) return { role: 'driver', id: String(d.driver_id) };
+      }
+    } catch (e) { /* not a driver token */ }
+    try {
+      const c = customerAcc && (await customerAcc.customerFromReq(req));
+      if (c) return { role: 'customer', id: c.customer_id, phone: c.phone };
+    } catch (e) {}
+    return { role: null };
+  }
+  // mode: driver-any | driver-own | customer-own | party | view.  Returns the actor, or null when the request was refused.
+  async function authz(req, res, ride, mode) {
+    const a = await actorOf(req);
+    const isDrv = a.role === 'driver', isCus = a.role === 'customer';
+    const mineDrv = isDrv && ride && ride.driver_id === a.id;
+    const mineCus = isCus && ride && ride.customer_id === a.id;
+    let ok = a.role === 'admin';
+    if (!ok) {
+      if (mode === 'driver-any') ok = isDrv;
+      else if (mode === 'driver-own') ok = mineDrv;
+      else if (mode === 'customer-own') ok = mineCus;
+      else if (mode === 'party') ok = mineDrv || mineCus;
+      else if (mode === 'view') ok = mineDrv || mineCus || (isDrv && ride && ride.status === 'REQUESTED');
+    }
+    if (ok) return a;
+    console.log(`RIDE-AUTH ${ENFORCE() ? 'BLOCKED' : 'would block'} ${req.method} ${req.originalUrl} role=${a.role || 'none'} mode=${mode}`);
+    if (ENFORCE()) { res.status(a.role ? 403 : 401).json({ error: a.role ? 'Not allowed' : 'Please log in again' }); return null; }
+    return a;
+  }
+
   app.post('/rides/:id/accept', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
-    const driver_id = String((req.body || {}).driver_id || '').trim();
+    const actor = await authz(req, res, ride, 'driver-any');
+    if (!actor) return;
+    let driver_id = String((req.body || {}).driver_id || '').trim();
+    if (actor.role === 'driver' && ENFORCE()) driver_id = actor.id; // a driver can only accept as themselves
     if (!driver_id) return res.status(400).json({ error: 'driver_id required' });
     if (ride.status !== 'REQUESTED') return res.status(409).json({ error: 'Ride already taken or cancelled' });
     // no await between the check above and the change below, so two drivers cannot both win
@@ -355,12 +399,13 @@ module.exports = function mountRides(app, ctx) {
     ride.accepted_at = new Date().toISOString();
     await saveRide(ride);
     emitRide('ride:accepted', ride);
-    res.json({ success: true, ride }); // the accepting driver needs the full ride to navigate
+    res.json({ success: true, ride: publicRide(ride) }); // everything the driver needs, except the rider's secret trip PIN
   });
 
   app.post('/rides/:id/decline', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
+    if (!(await authz(req, res, ride, 'driver-any'))) return;
     // a driver saying no does not end the customer's request; only tell the customer if it was already assigned to this driver
     const driver_id = String((req.body || {}).driver_id || '');
     if (ride.status === 'ACCEPTED' && ride.driver_id === driver_id) {
@@ -374,6 +419,7 @@ module.exports = function mountRides(app, ctx) {
   app.post('/rides/:id/cancel', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
+    if (!(await authz(req, res, ride, 'party'))) return;
     if (ride.status === 'COMPLETED') return res.status(409).json({ error: 'Ride already completed' });
     if (ride.status !== 'CANCELLED') {
       const b = req.body || {};
@@ -426,6 +472,7 @@ module.exports = function mountRides(app, ctx) {
   app.post('/rides/:id/arrived', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
+    if (!(await authz(req, res, ride, 'driver-own'))) return;
     if (ride.status !== 'ACCEPTED' && ride.status !== 'ARRIVED') return res.status(409).json({ error: `Ride is ${ride.status}` });
     ride.status = 'ARRIVED';
     ride.arrived_at = ride.arrived_at || new Date().toISOString();
@@ -437,6 +484,7 @@ module.exports = function mountRides(app, ctx) {
   app.post('/rides/:id/start', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
+    if (!(await authz(req, res, ride, 'driver-own'))) return;
     if (ride.status === 'STARTED') return res.json({ success: true, ride: publicRide(ride) });
     if (ride.status !== 'ACCEPTED' && ride.status !== 'ARRIVED') return res.status(409).json({ error: `Ride is ${ride.status}` });
     const pin = String((req.body || {}).pin || '');
@@ -456,6 +504,7 @@ module.exports = function mountRides(app, ctx) {
   app.post('/rides/:id/complete', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
+    if (!(await authz(req, res, ride, 'driver-own'))) return;
     if (ride.status === 'CANCELLED') return res.status(409).json({ error: 'Ride was cancelled' });
     if (ride.status !== 'COMPLETED') {
       const b = req.body || {};
@@ -503,6 +552,7 @@ module.exports = function mountRides(app, ctx) {
   app.post('/rides/:id/stop-request', async (req, res) => {
     const ride = await withRide(req, res);
     if (!ride) return;
+    if (!(await authz(req, res, ride, 'driver-own'))) return;
     const b = req.body || {};
     if (String(b.driver_id || '') !== String(ride.driver_id || '')) return res.status(403).json({ error: 'Not your ride' });
     if (ride.status === 'COMPLETED') return res.json({ success: true, done: true, ride: publicRide(ride) });
@@ -541,15 +591,26 @@ module.exports = function mountRides(app, ctx) {
     const ride = await getRide(req.params.id);
     if (!ride) return res.status(404).json({ error: 'Not found' });
     expireIfStale(ride);
-    res.json(publicRide(ride));
+    const viewer = await authz(req, res, ride, 'view');
+    if (!viewer) return;
+    const out = publicRide(ride);
+    if (viewer.role === 'driver' && ride.driver_id !== viewer.id) { out.customer_phone = ''; out.passenger_phone = ''; } // phone only after you accepted
+    res.json(out);
   });
 
   // list: the driver app polls this every 2 s without a token, so it stays open, but the trip PIN is never included
   app.get('/rides', async (req, res) => {
     try {
       const q = req.query || {};
+      const who = await actorOf(req);
+      if (!who.role) {
+        console.log(`RIDE-AUTH ${ENFORCE() ? 'BLOCKED' : 'would block'} GET ${req.originalUrl} role=none mode=list`);
+        if (ENFORCE()) return res.status(401).json({ error: 'Please log in again' });
+      }
       let list = await allRides();
       list.forEach(expireIfStale);
+      if (ENFORCE() && who.role === 'customer') { list = list.filter((r) => r.customer_id === who.id); delete q.customer_phone; } // a rider sees only their own rides
+      if (ENFORCE() && who.role === 'driver') list = list.filter((r) => r.driver_id === who.id || r.status === 'REQUESTED'); // a driver sees own rides + open requests
       if (q.customer_phone) list = list.filter((r) => last10(r.customer_phone) === last10(q.customer_phone));
       if (q.driver_id) list = list.filter((r) => r.driver_id === String(q.driver_id));
       if (q.status) {
@@ -558,15 +619,21 @@ module.exports = function mountRides(app, ctx) {
       }
       list.sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
       const limit = Math.min(Math.max(parseInt(q.limit, 10) || 300, 1), 1000);
-      res.json(list.slice(0, limit).map(publicRide));
+      const hideRiderPhone = ENFORCE() && who.role === 'driver';
+      res.json(list.slice(0, limit).map((r) => {
+        const o = publicRide(r);
+        if (hideRiderPhone && r.driver_id !== who.id) { o.customer_phone = ''; o.passenger_phone = ''; }
+        return o;
+      }));
     } catch (e) {
-      res.json(Array.from(rides.values()).map(publicRide));
+      res.status(500).json({ error: 'Could not load rides' }); // never fall back to dumping every ride
     }
   });
 
   // ---------------------------------------------------------------- chat over HTTP
-  app.post('/rides/:id/message', authenticate, (req, res) => {
+  app.post('/rides/:id/message', authenticate, async (req, res) => {
     const rideId = req.params.id;
+    if (!(await authz(req, res, await getRide(rideId), 'party'))) return;
     const msg = makeMsg(rideId, req.body);
     if (!msg) return res.status(400).json({ error: 'text required' });
     if (isDuplicate(rideId, msg.from, msg.text)) return res.json({ ok: true, delivered: true, duplicate: true, message: msg });
@@ -574,7 +641,8 @@ module.exports = function mountRides(app, ctx) {
     emitChat(rideId, msg);
     res.json({ ok: true, delivered: true, message: msg });
   });
-  app.get('/rides/:id/messages', authenticate, (req, res) => {
+  app.get('/rides/:id/messages', authenticate, async (req, res) => {
+    if (!(await authz(req, res, await getRide(req.params.id), 'party'))) return;
     res.json(chat.get(req.params.id) || []);
   });
 
