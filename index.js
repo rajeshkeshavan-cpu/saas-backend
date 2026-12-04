@@ -10,6 +10,28 @@ const Razorpay = require('razorpay');
 const app = express();
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true }));
+
+// ---- Admin lock: every /admin/... route needs the ADMIN_SECRET from Render (no built-in default) ----
+function isAdminReq(req) {
+  const s = String((req.headers && req.headers['x-admin-secret']) || '').trim();
+  return !!process.env.ADMIN_SECRET && s === process.env.ADMIN_SECRET;
+}
+app.get('/admin', (req, res) => res.redirect('/admin-v95'));
+app.use(['/admin-10docs', '/admin-v95-old'], (req, res) => res.status(410).send('This page was retired. Use /admin-v95'));
+app.use('/admin', (req, res, next) => {
+  if (req.method === 'OPTIONS') return next();
+  if (isAdminReq(req)) return next();
+  // a logged-in driver may read only their own document list (used by the Documents page in the app)
+  const m = req.path.match(/^\/driver\/([^\/]+)\/docs\/?$/);
+  if (m && req.method === 'GET') {
+    try {
+      const tok = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+      const dec = jwt.verify(tok, JWT_SECRET);
+      if (dec && dec.driver_id && dec.driver_id === decodeURIComponent(m[1])) return next();
+    } catch (e) { /* fall through to 401 */ }
+  }
+  return res.status(401).json({ error: 'Admin secret required' });
+});
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: "*" } });
 const redis = new Redis(process.env.REDIS_URL || undefined, process.env.REDIS_URL ? { tls: {} } : {});
@@ -669,7 +691,7 @@ app.post('/driver/subscription/activate', async (req, res) => {
 // V94 - Admin set subscription block/unblock
 app.post('/admin/driver/:id/subscription', async (req, res) => {
   try {
-    if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
+    if (!isAdminReq(req)) return res.status(401).json({ error: 'Unauthorized' });
     const driverId = req.params.id;
     const { blocked, trial_rides_left, expiry_date, plan, status } = req.body;
     // Try upsert
@@ -800,7 +822,7 @@ app.get('/drivers/:id/face-verify/status', async (req, res) => {
 // V95 - Manual Doc Verification
 app.post('/admin/document/:docId/verify', async (req, res) => {
   try {
-    if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
+    if (!isAdminReq(req)) return res.status(401).json({ error: 'Unauthorized' });
     const { status, rejection_reason, expiry_date } = req.body;
     const docId = req.params.docId;
     const payload = { status: status, verified_at: new Date().toISOString(), updated_at: new Date().toISOString() };
@@ -814,7 +836,7 @@ app.post('/admin/document/:docId/verify', async (req, res) => {
 
 app.get('/admin/documents/pending', async (req, res) => {
   try {
-    if (req.headers['x-admin-secret'] !== 'urbanride-admin-2024-secret-key') return res.status(401).json({ error: 'Unauthorized' });
+    if (!isAdminReq(req)) return res.status(401).json({ error: 'Unauthorized' });
     const { data: docs, error } = await supabase.from('driver_documents').select('*, drivers!inner(driver_id, phone, full_name, vehicle_type)').eq('status', 'UNDER_REVIEW').order('uploaded_at', {ascending:false}).limit(50);
     if (error) return res.status(500).json({ error: error.message });
     res.json({ ok: true, count: docs.length, documents: docs });
@@ -913,7 +935,7 @@ tr:hover { background: #f8f9fa; }
         Old Admin V77 had: SELFIE, DL, RC, AADHAAR, POLICE, INSURANCE, PERMIT, FITNESS (missing Badge, extra Insurance/Fitness)
       </p>
       <div style="margin:8px 0;">
-        <input type="password" id="adminSecret" value="urbanride-admin-2024-secret-key" style="padding:6px;border:1px solid #ddd;border-radius:4px;width:300px;">
+        <input type="password" id="adminSecret" value="" style="padding:6px;border:1px solid #ddd;border-radius:4px;width:300px;">
         <span style="font-size:11px;">Admin Secret</span>
       </div>
       <div class="table-wrap">
@@ -1251,7 +1273,7 @@ tr:hover { background: #f8f9fa; }
         Old Admin V77 had: SELFIE, DL, RC, AADHAAR, POLICE, INSURANCE, PERMIT, FITNESS (missing Badge, extra Insurance/Fitness)
       </p>
       <div style="margin:8px 0;">
-        <input type="password" id="adminSecret" value="urbanride-admin-2024-secret-key" style="padding:6px;border:1px solid #ddd;border-radius:4px;width:300px;">
+        <input type="password" id="adminSecret" value="" style="padding:6px;border:1px solid #ddd;border-radius:4px;width:300px;">
         <span style="font-size:11px;">Admin Secret</span>
       </div>
       <div class="table-wrap">

@@ -206,18 +206,32 @@ const PAGE = `<!DOCTYPE html>
   #lb img { max-width:100%; max-height:100%; border-radius:8px; background:#fff; }
   .empty { text-align:center; color:var(--mute); padding:40px 0; }
   .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#14213d; color:#fff; padding:10px 18px; border-radius:10px; display:none; z-index:10; }
+  .vb { background:transparent; color:#fff; border:1px solid rgba(255,255,255,.45); border-radius:10px; padding:8px 14px; font-weight:700; cursor:pointer; }
+  .vb.on { background:var(--yellow); color:#111; border-color:var(--yellow); }
+  #mapView { max-width:1400px; margin:0 auto; padding:14px 16px 40px; display:none; }
+  .mapwrap { display:grid; grid-template-columns:minmax(0,2fr) minmax(280px,1fr); gap:14px; }
+  @media (max-width:820px) { .mapwrap { grid-template-columns:1fr; } }
+  #map { height:72vh; min-height:360px; border-radius:14px; border:1px solid var(--line); }
+  .side { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:12px 14px; max-height:72vh; overflow:auto; }
+  .side h3 { margin:6px 0 8px; font-size:14px; }
+  .row { padding:8px 0; border-top:1px solid var(--line); font-size:13px; }
+  .row:first-of-type { border-top:0; }
+  .row small { color:var(--mute); display:block; }
+  .taxi { font-size:22px; line-height:1; filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
 </style>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 </head>
 <body>
 <header>
   <h1>🚖 Urban<span>Ride</span> · Driver verification</h1>
   <div class="secret">
-    <a href="/admin-v95-old" target="_blank" style="color:#fff;margin-right:12px;font-weight:600;text-decoration:none">🗺 Live map &amp; drivers</a>
+    <button class="vb on" id="vbtnV" onclick="view('v')">Verification</button>
+    <button class="vb" id="vbtnM" onclick="view('m')">🗺 Live map</button>
     <input id="secret" type="password" placeholder="Admin secret">
     <button class="btn-y" onclick="saveSecret()">Load</button>
   </div>
 </header>
-<main>
+<main id="mainV">
   <div class="bar">
     <button class="tab on" data-f="review" onclick="setF('review')">Needs review</button>
     <button class="tab" data-f="verified" onclick="setF('verified')">Approved</button>
@@ -228,8 +242,15 @@ const PAGE = `<!DOCTYPE html>
   <div id="note"></div>
   <div id="list"></div>
 </main>
+<section id="mapView">
+  <div class="mapwrap">
+    <div id="map"></div>
+    <div class="side"><div id="liveNote" style="color:var(--mute);font-size:13px">Loading…</div><div id="liveSide"></div></div>
+  </div>
+</section>
 <div id="lb" onclick="this.style.display='none'"><img id="lbimg" alt=""></div>
 <div class="toast" id="toast"></div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script>
 var DRIVERS = [], FILTER = 'review';
 var $ = function (id) { return document.getElementById(id); };
@@ -318,6 +339,54 @@ async function suspend(id) {
   try { await api('/admin/v2/driver/' + id + '/suspend', {}); toast('Driver suspended'); await load(); } catch (e) { toast(e.message); }
 }
 try { var k = new URLSearchParams(location.search).get('key'); if (k) { localStorage.setItem('adm', k); history.replaceState(null, '', location.pathname); } } catch (e) {}
+var MAP = null, MARK = {}, LIVE = null, FIT = false;
+function view(v) {
+  $('mainV').style.display = v === 'v' ? '' : 'none';
+  $('mapView').style.display = v === 'm' ? 'block' : 'none';
+  $('vbtnV').classList.toggle('on', v === 'v'); $('vbtnM').classList.toggle('on', v === 'm');
+  if (v === 'm') { initMap(); refreshLive(); if (!LIVE) LIVE = setInterval(refreshLive, 5000); }
+  else if (LIVE) { clearInterval(LIVE); LIVE = null; }
+}
+function initMap() {
+  if (MAP || typeof L === 'undefined') return;
+  MAP = L.map('map').setView([12.9716, 77.5946], 11);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; OpenStreetMap' }).addTo(MAP);
+  setTimeout(function () { MAP.invalidateSize(); }, 250);
+}
+function addr(p) { return (p && (p.address || p.name)) || (typeof p === 'string' ? p : '') || '-'; }
+async function refreshLive() {
+  try {
+    var info = {}; DRIVERS.forEach(function (d) { info[d.driver_id] = d; });
+    var dr = await (await fetch('/drivers', { cache: 'no-store' })).json();
+    var rr = await (await fetch('/rides?status=REQUESTED,ACCEPTED,ARRIVED,STARTED&limit=100', { cache: 'no-store' })).json();
+    dr = Array.isArray(dr) ? dr : []; rr = Array.isArray(rr) ? rr : [];
+    var seen = {}, pts = [];
+    dr.forEach(function (d) {
+      if (!isFinite(d.lat) || !isFinite(d.lng)) return;
+      seen[d.driver_id] = true; pts.push([d.lat, d.lng]);
+      var i = info[d.driver_id] || {};
+      var tip = (i.name || d.driver_id) + (i.vehicle_number ? ' · ' + i.vehicle_number : '');
+      if (MARK[d.driver_id]) { MARK[d.driver_id].setLatLng([d.lat, d.lng]); MARK[d.driver_id].setTooltipContent(tip); }
+      else if (MAP) {
+        MARK[d.driver_id] = L.marker([d.lat, d.lng], { icon: L.divIcon({ className: '', html: '<div class="taxi">' + (/TAXI|CAB/i.test(i.vehicle_type || '') ? '🚖' : '🛺') + '</div>', iconSize: [26, 26], iconAnchor: [13, 13] }) }).bindTooltip(tip).addTo(MAP);
+      }
+    });
+    Object.keys(MARK).forEach(function (id) { if (!seen[id]) { MAP.removeLayer(MARK[id]); delete MARK[id]; } });
+    if (MAP && pts.length && !FIT) { MAP.fitBounds(pts, { padding: [40, 40], maxZoom: 15 }); FIT = true; }
+    $('liveNote').textContent = dr.length + ' driver' + (dr.length === 1 ? '' : 's') + ' online · ' + rr.length + ' active ride' + (rr.length === 1 ? '' : 's') + ' · updates every 5s';
+    var h = '<h3>Online drivers</h3>';
+    h += dr.length ? dr.map(function (d) {
+      var i = info[d.driver_id] || {}; var ago = Math.max(0, Math.round((Date.now() - Number(d.last_seen || 0)) / 1000));
+      return '<div class="row"><b>' + esc(i.name || d.driver_id) + '</b> <span class="pill ' + esc(String(i.status || '').toUpperCase()) + '">' + esc(i.vehicle_type || '') + '</span><small>' + esc(i.vehicle_number || '') + ' · seen ' + ago + 's ago</small></div>';
+    }).join('') : '<div class="row" style="color:var(--mute)">No drivers online</div>';
+    h += '<h3>Active rides</h3>';
+    h += rr.length ? rr.map(function (r) {
+      var dn = r.driver_id ? ((info[r.driver_id] || {}).name || r.driver_id) : 'not assigned';
+      return '<div class="row"><b>' + esc(r.status) + '</b> · ' + esc(String(r.ride_id || '').slice(-8)) + '<small>' + esc(addr(r.from)) + ' → ' + esc(addr(r.to)) + '</small><small>Rider: ' + esc(r.customer_name || '') + ' ' + esc(r.customer_phone || '') + ' · Driver: ' + esc(dn) + '</small></div>';
+    }).join('') : '<div class="row" style="color:var(--mute)">No active rides</div>';
+    $('liveSide').innerHTML = h;
+  } catch (e) { $('liveNote').textContent = 'Could not load live data: ' + e.message; }
+}
 $('secret').value = secret();
 load();
 </script>
