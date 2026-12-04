@@ -17,6 +17,19 @@ redis.on('connect', () => console.log('✅ Redis connected'));
 redis.on('error', (err) => console.log('Redis error:', err.message));
 const supabase = (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY) ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, { auth: { persistSession: false } }) : null;
 global.supabase = supabase;
+// V98: make sure the document bucket exists, is public and accepts phone photos
+async function ensureDocsBucket() {
+  if (!supabase) return false;
+  const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
+  const opts = { public: true, fileSizeLimit: 52428800, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'application/octet-stream'] };
+  try {
+    const { data } = await supabase.storage.getBucket(bucket);
+    const r = data ? await supabase.storage.updateBucket(bucket, opts) : await supabase.storage.createBucket(bucket, opts);
+    console.log('docs bucket', data ? 'updated' : 'created', r.error ? ('ERROR ' + r.error.message) : 'ok');
+    return !r.error;
+  } catch (e) { console.log('ensureDocsBucket error', e.message); return false; }
+}
+ensureDocsBucket();
 const rides = new Map();
 global.onlineDrivers = {};
 const multer = require('multer');
@@ -486,8 +499,8 @@ app.get('/driver/subscription', async (req, res) => {
       return res.json({ blocked, is_super_admin: false, plan: sub.plan || sub.status || 'MONTHLY', trial_rides_left: sub.trial_rides_left ?? 0, expiry_date: sub.expiry_date, status: sub.status, subscription: sub });
     }
 
-    // Default: free trial 3 rides for new drivers
-    res.json({ blocked: false, is_super_admin: false, plan: 'FREE_TRIAL', trial_rides_left: 3, expiry_date: null });
+    // V98: no subscription yet => must buy one before going online
+    res.json({ blocked: true, is_super_admin: false, plan: 'NO_SUBSCRIPTION', trial_rides_left: 0, expiry_date: null, message: 'Subscription required - Buy a plan to go online' });
   } catch(e){ console.error('sub error', e); res.status(500).json({ error: e.message }); }
 });
 
@@ -769,7 +782,7 @@ app.get('/admin/documents/pending', async (req, res) => {
 
 
 // V96 - Admin V95 10 Docs In Sync Page - Hosted
-app.get('/admin-v95', (req, res) => {
+app.get('/admin-v95-old', (req, res) => {
   res.setHeader('Content-Type', 'text/html');
   res.send(`
 <!DOCTYPE html>
@@ -1502,10 +1515,16 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
     let uploadOk = false;
     if (supabase) {
       try {
-        const { error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: file.mimetype || 'image/jpeg', upsert: true });
+        const ctype = (file.mimetype && file.mimetype !== 'application/octet-stream') ? file.mimetype : 'image/jpeg';
+        let { error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: ctype, upsert: true });
         if (upErr) {
-          console.log("upload-any bucket error", upErr.message);
-          publicUrl = `local://${fileName}`;
+          console.log("upload-any bucket error (retrying after bucket fix)", upErr.message);
+          await ensureDocsBucket();
+          ({ error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: ctype, upsert: true }));
+        }
+        if (upErr) {
+          console.log("upload-any bucket error", upErr.message, "size", file.size, "type", file.mimetype);
+          return res.status(500).json({ ok: false, error: 'Storage upload failed: ' + upErr.message });
         } else {
           const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
           publicUrl = urlData.publicUrl;
@@ -1668,6 +1687,8 @@ app.get('/driver/subscription/status', authenticate, async (req, res) => {
 let pricingMod = null;
 try { pricingMod = require('./pricing'); pricingMod(app, { redis, customerAcc, rides: () => Array.from(rides.values()) }); console.log('✅ pricing.js mounted'); } catch(e) { console.log('pricing.js not mounted:', e.message); }
 try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
+
+try { require('./admin_docs')(app, { supabase }); } catch(e) { console.log('admin_docs not mounted:', e.message); }
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => console.log(`✅ Backend V97 FIX RAZORPAY AMOUNT + DRIVER/ME + GOVT + RATING - PORT ${PORT}`));

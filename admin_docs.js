@@ -1,0 +1,297 @@
+// admin_docs.js - driver verification console (served at /admin-v95)
+// Mounted from index.js:  require('./admin_docs')(app, { supabase })
+// Needs the admin secret in the "x-admin-secret" header (same secret the old admin pages use).
+
+module.exports = function mountAdminDocs(app, { supabase }) {
+  const SECRET = process.env.ADMIN_SECRET || 'urbanride-admin-2024-secret-key';
+  const BUCKET = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
+
+  // Documents every driver must upload. Police verification and badge are for taxis only.
+  const REQUIRED_COMMON = ['SELFIE', 'DL_FRONT', 'DL_BACK', 'RC_FRONT', 'RC_BACK', 'AADHAAR_FRONT', 'AADHAAR_BACK', 'PERMIT'];
+  const REQUIRED_TAXI_EXTRA = ['POLICE_VERIFICATION', 'BADGE'];
+  const LABELS = {
+    SELFIE: 'Selfie', DL_FRONT: 'Licence front', DL_BACK: 'Licence back', RC_FRONT: 'RC front', RC_BACK: 'RC back',
+    AADHAAR_FRONT: 'Aadhaar front', AADHAAR_BACK: 'Aadhaar back', PERMIT: 'Permit',
+    POLICE_VERIFICATION: 'Police verification', BADGE: 'Badge'
+  };
+  const isTaxi = (v) => /TAXI|CAB/i.test(String(v || ''));
+  const requiredFor = (vehicleType) => REQUIRED_COMMON.concat(isTaxi(vehicleType) ? REQUIRED_TAXI_EXTRA : []);
+
+  function guard(req, res, next) {
+    if (req.headers['x-admin-secret'] !== SECRET) return res.status(401).json({ error: 'Wrong admin secret' });
+    next();
+  }
+
+  // ------------------------------------------------------------------ data
+  app.get('/admin/v2/drivers', guard, async (req, res) => {
+    try {
+      if (!supabase) return res.status(500).json({ error: 'No database' });
+      const { data: drivers, error } = await supabase
+        .from('drivers')
+        .select('driver_id,name,phone,vehicle_type,vehicle_number,status,rejection_reason,created_at')
+        .order('created_at', { ascending: false })
+        .limit(300);
+      if (error) return res.status(500).json({ error: error.message });
+      const ids = (drivers || []).map((d) => d.driver_id);
+      let docs = [];
+      if (ids.length) {
+        const r = await supabase.from('driver_documents').select('*').in('driver_id', ids).order('uploaded_at', { ascending: false });
+        if (r.error) return res.status(500).json({ error: r.error.message });
+        docs = r.data || [];
+      }
+      // one signed link per document that really has a file in storage
+      const paths = [...new Set(docs.map((d) => d.storage_path || d.file_path).filter((p) => p && !String(p).startsWith('local://')))];
+      const signed = {};
+      if (paths.length) {
+        const r = await supabase.storage.from(BUCKET).createSignedUrls(paths, 3600);
+        (r.data || []).forEach((x) => { if (x && x.signedUrl && !x.error) signed[x.path] = x.signedUrl; });
+      }
+      const byDriver = {};
+      for (const d of docs) {
+        const type = String(d.doc_type || '').toUpperCase();
+        const path = d.storage_path || d.file_path;
+        const list = (byDriver[d.driver_id] = byDriver[d.driver_id] || {});
+        if (list[type]) continue; // newest row wins (rows are sorted newest first)
+        list[type] = { doc_type: type, status: String(d.status || 'UNDER_REVIEW').toUpperCase(), uploaded_at: d.uploaded_at, note: d.note || '', url: signed[path] || null, file_missing: !signed[path] };
+      }
+      const out = (drivers || []).map((dr) => {
+        const required = requiredFor(dr.vehicle_type);
+        const have = byDriver[dr.driver_id] || {};
+        return {
+          ...dr,
+          taxi: isTaxi(dr.vehicle_type),
+          required: required.map((t) => ({ doc_type: t, label: LABELS[t], ...(have[t] || { status: 'MISSING', url: null }) }))
+        };
+      });
+      res.json({ drivers: out });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/admin/v2/driver/:id/doc', guard, async (req, res) => {
+    try {
+      const status = String((req.body || {}).status || '').toUpperCase();
+      const doc_type = String((req.body || {}).doc_type || '').toUpperCase();
+      if (!['APPROVED', 'REJECTED', 'UNDER_REVIEW'].includes(status) || !doc_type) return res.status(400).json({ error: 'doc_type and status needed' });
+      const { error } = await supabase.from('driver_documents').update({ status, note: (req.body || {}).note || null }).eq('driver_id', req.params.id).eq('doc_type', doc_type);
+      if (error) return res.status(500).json({ error: error.message });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/admin/v2/driver/:id/approve', guard, async (req, res) => {
+    try {
+      const id = req.params.id;
+      const { data: dr } = await supabase.from('drivers').select('vehicle_type').eq('driver_id', id).maybeSingle();
+      if (!dr) return res.status(404).json({ error: 'Driver not found' });
+      const required = requiredFor(dr.vehicle_type);
+      const { data: docs } = await supabase.from('driver_documents').select('doc_type,storage_path,file_path').eq('driver_id', id);
+      const have = new Set((docs || []).filter((d) => (d.storage_path || d.file_path) && !String(d.storage_path || d.file_path).startsWith('local://')).map((d) => String(d.doc_type).toUpperCase()));
+      const missing = required.filter((t) => !have.has(t));
+      if (missing.length) return res.status(409).json({ error: 'Still missing: ' + missing.map((t) => LABELS[t]).join(', ') });
+      await supabase.from('driver_documents').update({ status: 'APPROVED' }).eq('driver_id', id).in('doc_type', required);
+      const { error } = await supabase.from('drivers').update({ status: 'VERIFIED', verified_at: new Date().toISOString(), rejection_reason: null, updated_at: new Date().toISOString() }).eq('driver_id', id);
+      if (error) return res.status(500).json({ error: error.message });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/admin/v2/driver/:id/reject', guard, async (req, res) => {
+    try {
+      const reason = String((req.body || {}).reason || '').trim() || 'Documents not accepted';
+      const { error } = await supabase.from('drivers').update({ status: 'REJECTED', rejection_reason: reason, updated_at: new Date().toISOString() }).eq('driver_id', req.params.id);
+      if (error) return res.status(500).json({ error: error.message });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  app.post('/admin/v2/driver/:id/suspend', guard, async (req, res) => {
+    try {
+      const { error } = await supabase.from('drivers').update({ status: 'SUSPENDED', updated_at: new Date().toISOString() }).eq('driver_id', req.params.id);
+      if (error) return res.status(500).json({ error: error.message });
+      res.json({ ok: true });
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // ------------------------------------------------------------------ page
+  app.get('/admin-v95', (req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(PAGE);
+  });
+};
+
+const PAGE = `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UrbanRide Driver Verification</title>
+<style>
+  :root { --bg:#f4f6fa; --card:#fff; --ink:#14213d; --mute:#6b7690; --line:#e3e8f1; --brand:#0f2340; --yellow:#ffc629;
+          --ok:#1b8a3b; --okbg:#e6f6ea; --warn:#a86a00; --warnbg:#fff3d6; --bad:#c62828; --badbg:#fdeaea; --miss:#8a93a6; --missbg:#eef1f6; }
+  * { box-sizing:border-box; }
+  body { margin:0; font-family: system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink); }
+  header { background:var(--brand); color:#fff; padding:14px 20px; display:flex; flex-wrap:wrap; gap:12px; align-items:center; }
+  header h1 { font-size:18px; margin:0; flex:1 1 220px; }
+  header h1 span { color:var(--yellow); }
+  .secret { display:flex; gap:8px; align-items:center; }
+  .secret input { padding:8px 10px; border-radius:8px; border:0; width:190px; }
+  button { font:inherit; cursor:pointer; border:0; border-radius:8px; padding:8px 14px; font-weight:600; }
+  .btn-y { background:var(--yellow); color:#000; }
+  .btn-ok { background:var(--ok); color:#fff; }
+  .btn-bad { background:var(--badbg); color:var(--bad); }
+  .btn-ghost { background:#fff; color:var(--ink); border:1px solid var(--line); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  main { max-width:1100px; margin:0 auto; padding:18px 16px 60px; }
+  .bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }
+  .tab { background:#fff; border:1px solid var(--line); color:var(--ink); }
+  .tab.on { background:var(--brand); color:#fff; border-color:var(--brand); }
+  .bar input[type=search] { flex:1 1 200px; padding:9px 12px; border-radius:8px; border:1px solid var(--line); font:inherit; }
+  .msg { padding:12px 14px; border-radius:10px; background:var(--warnbg); color:var(--warn); margin-bottom:14px; }
+  .driver { background:var(--card); border:1px solid var(--line); border-radius:14px; margin-bottom:14px; overflow:hidden; }
+  .dh { display:flex; flex-wrap:wrap; gap:10px 16px; align-items:center; padding:14px 16px; border-bottom:1px solid var(--line); }
+  .who { flex:1 1 240px; }
+  .who b { font-size:16px; }
+  .who div { color:var(--mute); font-size:13px; margin-top:2px; }
+  .pill { display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:700; }
+  .VERIFIED,.APPROVED { background:var(--okbg); color:var(--ok); }
+  .UNDER_REVIEW,.DOCS_PENDING { background:var(--warnbg); color:var(--warn); }
+  .REJECTED,.SUSPENDED { background:var(--badbg); color:var(--bad); }
+  .MISSING { background:var(--missbg); color:var(--miss); }
+  .prog { font-size:13px; color:var(--mute); }
+  .acts { display:flex; gap:8px; flex-wrap:wrap; }
+  .docs { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; padding:14px 16px; }
+  .doc { border:1px solid var(--line); border-radius:12px; padding:10px; display:flex; flex-direction:column; gap:8px; }
+  .doc .t { font-size:13px; font-weight:700; display:flex; justify-content:space-between; gap:6px; align-items:center; }
+  .thumb { height:110px; border-radius:8px; background:var(--missbg); display:flex; align-items:center; justify-content:center; color:var(--miss); font-size:12px; text-align:center; overflow:hidden; cursor:pointer; }
+  .thumb img { width:100%; height:100%; object-fit:cover; }
+  .mini { display:flex; gap:6px; }
+  .mini button { flex:1; padding:6px 0; font-size:12px; }
+  #lb { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:9; padding:16px; }
+  #lb img { max-width:100%; max-height:100%; border-radius:8px; background:#fff; }
+  .empty { text-align:center; color:var(--mute); padding:40px 0; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#14213d; color:#fff; padding:10px 18px; border-radius:10px; display:none; z-index:10; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🚖 Urban<span>Ride</span> · Driver verification</h1>
+  <div class="secret">
+    <input id="secret" type="password" placeholder="Admin secret">
+    <button class="btn-y" onclick="saveSecret()">Load</button>
+  </div>
+</header>
+<main>
+  <div class="bar">
+    <button class="tab on" data-f="review" onclick="setF('review')">Needs review</button>
+    <button class="tab" data-f="verified" onclick="setF('verified')">Approved</button>
+    <button class="tab" data-f="all" onclick="setF('all')">All drivers</button>
+    <input id="q" type="search" placeholder="Search name, phone, driver id or vehicle" oninput="render()">
+    <button class="btn-ghost" onclick="load()">Refresh</button>
+  </div>
+  <div id="note"></div>
+  <div id="list"></div>
+</main>
+<div id="lb" onclick="this.style.display='none'"><img id="lbimg" alt=""></div>
+<div class="toast" id="toast"></div>
+<script>
+var DRIVERS = [], FILTER = 'review';
+var $ = function (id) { return document.getElementById(id); };
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
+function secret() { try { return localStorage.getItem('adm') || ''; } catch (e) { return ''; } }
+function saveSecret() { try { localStorage.setItem('adm', $('secret').value.trim()); } catch (e) {} load(); }
+function toast(t) { var el = $('toast'); el.textContent = t; el.style.display = 'block'; setTimeout(function () { el.style.display = 'none'; }, 2600); }
+function setF(f) {
+  FILTER = f;
+  document.querySelectorAll('.tab').forEach(function (b) { b.classList.toggle('on', b.dataset.f === f); });
+  render();
+}
+async function api(path, body) {
+  var opt = { headers: { 'x-admin-secret': secret(), 'Content-Type': 'application/json' } };
+  if (body) { opt.method = 'POST'; opt.body = JSON.stringify(body); }
+  var r = await fetch(path, opt);
+  var j = {};
+  try { j = await r.json(); } catch (e) {}
+  if (!r.ok) throw new Error(j.error || ('Error ' + r.status));
+  return j;
+}
+async function load() {
+  if (!secret()) { $('note').innerHTML = '<div class="msg">Type the admin secret above and press Load.</div>'; return; }
+  $('note').innerHTML = '';
+  $('list').innerHTML = '<div class="empty">Loading…</div>';
+  try { DRIVERS = (await api('/admin/v2/drivers')).drivers || []; render(); }
+  catch (e) { $('list').innerHTML = ''; $('note').innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }
+}
+function counts(d) {
+  var up = d.required.filter(function (x) { return x.status !== 'MISSING' && !x.file_missing; }).length;
+  return { up: up, total: d.required.length };
+}
+function render() {
+  var q = ($('q').value || '').toLowerCase();
+  var rows = DRIVERS.filter(function (d) {
+    var st = String(d.status || '').toUpperCase();
+    if (FILTER === 'review' && st === 'VERIFIED') return false;
+    if (FILTER === 'verified' && st !== 'VERIFIED') return false;
+    var hay = [d.name, d.phone, d.driver_id, d.vehicle_number].join(' ').toLowerCase();
+    return !q || hay.indexOf(q) >= 0;
+  });
+  if (!rows.length) { $('list').innerHTML = '<div class="empty">No drivers here.</div>'; return; }
+  $('list').innerHTML = rows.map(card).join('');
+}
+function card(d) {
+  var c = counts(d), st = String(d.status || 'DOCS_PENDING').toUpperCase(), ready = c.up === c.total;
+  var docs = d.required.map(function (x) {
+    var missing = x.status === 'MISSING', broken = !missing && x.file_missing;
+    var label = missing ? 'MISSING' : (broken ? 'FILE MISSING' : x.status);
+    var cls = (missing || broken) ? 'MISSING' : x.status;
+    var thumb = x.url
+      ? '<div class="thumb" onclick="zoom(\\'' + esc(x.url) + '\\')"><img src="' + esc(x.url) + '" loading="lazy" alt=""></div>'
+      : '<div class="thumb">' + (broken ? 'Upload did not reach storage.<br>Ask driver to upload again.' : 'Not uploaded') + '</div>';
+    var btns = (!missing && !broken)
+      ? '<div class="mini"><button class="btn-ok" onclick="setDoc(\\'' + d.driver_id + '\\',\\'' + x.doc_type + '\\',\\'APPROVED\\')">Approve</button><button class="btn-bad" onclick="setDoc(\\'' + d.driver_id + '\\',\\'' + x.doc_type + '\\',\\'REJECTED\\')">Reject</button></div>'
+      : '';
+    return '<div class="doc"><div class="t"><span>' + esc(x.label) + '</span><span class="pill ' + cls + '">' + label.replace('_', ' ') + '</span></div>' + thumb + btns + '</div>';
+  }).join('');
+  var acts = '';
+  if (st !== 'VERIFIED') acts += '<button class="btn-ok" ' + (ready ? '' : 'disabled title="Upload all documents first"') + ' onclick="approve(\\'' + d.driver_id + '\\')">✓ Approve driver · allow to go online</button>';
+  if (st === 'VERIFIED') acts += '<button class="btn-bad" onclick="suspend(\\'' + d.driver_id + '\\')">Suspend</button>';
+  if (st !== 'REJECTED' && st !== 'VERIFIED') acts += '<button class="btn-bad" onclick="reject(\\'' + d.driver_id + '\\')">Reject</button>';
+  return '<div class="driver"><div class="dh"><div class="who"><b>' + esc(d.name || 'Driver') + '</b> <span class="pill ' + st + '">' + st.replace('_', ' ') + '</span>' +
+    '<div>' + esc(d.phone) + ' · ' + esc(d.vehicle_type) + ' ' + esc(d.vehicle_number) + ' · ' + esc(d.driver_id) + '</div>' +
+    (d.rejection_reason && st === 'REJECTED' ? '<div style="color:var(--bad)">Reason: ' + esc(d.rejection_reason) + '</div>' : '') + '</div>' +
+    '<div class="prog">' + c.up + ' of ' + c.total + ' documents uploaded' + (d.taxi ? '' : '<br>Auto: no police verification or badge needed') + '</div>' +
+    '<div class="acts">' + acts + '</div></div><div class="docs">' + docs + '</div></div>';
+}
+function zoom(u) { $('lbimg').src = u; $('lb').style.display = 'flex'; }
+async function setDoc(id, type, status) {
+  try { await api('/admin/v2/driver/' + id + '/doc', { doc_type: type, status: status }); toast(type.replace('_', ' ') + ' ' + status.toLowerCase()); await load(); }
+  catch (e) { toast(e.message); }
+}
+async function approve(id) {
+  if (!confirm('Approve this driver? They will be able to go online.')) return;
+  try { await api('/admin/v2/driver/' + id + '/approve', {}); toast('Driver approved'); await load(); } catch (e) { toast(e.message); }
+}
+async function reject(id) {
+  var r = prompt('Reason for rejecting (shown to the driver):', 'Documents not clear');
+  if (r === null) return;
+  try { await api('/admin/v2/driver/' + id + '/reject', { reason: r }); toast('Driver rejected'); await load(); } catch (e) { toast(e.message); }
+}
+async function suspend(id) {
+  if (!confirm('Suspend this driver? They will be taken offline.')) return;
+  try { await api('/admin/v2/driver/' + id + '/suspend', {}); toast('Driver suspended'); await load(); } catch (e) { toast(e.message); }
+}
+$('secret').value = secret();
+load();
+</script>
+</body>
+</html>`;
