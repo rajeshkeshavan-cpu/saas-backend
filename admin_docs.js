@@ -358,7 +358,7 @@ async function refreshLive() {
   try {
     var info = {}; DRIVERS.forEach(function (d) { info[d.driver_id] = d; });
     var dr = await (await fetch('/drivers', { cache: 'no-store' })).json();
-    var rr = await (await fetch('/rides?status=REQUESTED,ACCEPTED,ARRIVED,STARTED&limit=100', { cache: 'no-store' })).json();
+    var rr = await (await fetch('/rides?status=REQUESTED,ACCEPTED,ARRIVED,STARTED&limit=100', { cache: 'no-store', headers: { 'x-admin-secret': secret() } })).json();
     dr = Array.isArray(dr) ? dr : []; rr = Array.isArray(rr) ? rr : [];
     var seen = {}, pts = [];
     dr.forEach(function (d) {

@@ -642,7 +642,7 @@ module.exports = function mountRides(app, ctx) {
     res.json({ ok: true, delivered: true, message: msg });
   });
   app.get('/rides/:id/messages', authenticate, async (req, res) => {
-    if (!(await authz(req, res, await getRide(req.params.id), 'party'))) return;
+    if (!(await authz(req, res, await getRide(req.params.id), 'view'))) return; // a driver may poll before their accept is saved; the chat is empty then
     res.json(chat.get(req.params.id) || []);
   });
 
