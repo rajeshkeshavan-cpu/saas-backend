@@ -380,12 +380,23 @@ async function refreshLive() {
       return '<div class="row"><b>' + esc(i.name || d.driver_id) + '</b> <span class="pill ' + esc(String(i.status || '').toUpperCase()) + '">' + esc(i.vehicle_type || '') + '</span><small>' + esc(i.vehicle_number || '') + ' · seen ' + ago + 's ago</small></div>';
     }).join('') : '<div class="row" style="color:var(--mute)">No drivers online</div>';
     h += '<h3>Active rides</h3>';
+    if (rr.length) h += '<button class="btn-bad" style="padding:6px 12px;font-size:12px;margin-bottom:6px" onclick="clearStuck()">Clear stuck rides (older than 2 hours)</button>';
     h += rr.length ? rr.map(function (r) {
       var dn = r.driver_id ? ((info[r.driver_id] || {}).name || r.driver_id) : 'not assigned';
-      return '<div class="row"><b>' + esc(r.status) + '</b> · ' + esc(String(r.ride_id || '').slice(-8)) + '<small>' + esc(addr(r.from)) + ' → ' + esc(addr(r.to)) + '</small><small>Rider: ' + esc(r.customer_name || '') + ' ' + esc(r.customer_phone || '') + ' · Driver: ' + esc(dn) + '</small></div>';
+      return '<div class="row"><b>' + esc(r.status) + '</b> · ' + esc(String(r.ride_id || '').slice(-8)) + '<small>' + esc(addr(r.from)) + ' → ' + esc(addr(r.to)) + '</small><small>Rider: ' + esc(r.customer_name || '') + ' ' + esc(r.customer_phone || '') + ' · Driver: ' + esc(dn) + '</small><button class="btn-bad" style="margin-top:6px;padding:4px 10px;font-size:12px" data-id="' + esc(r.ride_id) + '" onclick="cancelRide(this.dataset.id)">Cancel ride</button></div>';
     }).join('') : '<div class="row" style="color:var(--mute)">No active rides</div>';
     $('liveSide').innerHTML = h;
   } catch (e) { $('liveNote').textContent = 'Could not load live data: ' + e.message; }
+}
+async function cancelRide(id) {
+  if (!confirm('Cancel this ride? The rider and driver will be told it was cancelled.')) return;
+  try { await api('/admin/v2/ride/' + encodeURIComponent(id) + '/cancel', { reason: 'Cancelled by admin' }); toast('Ride cancelled'); refreshLive(); }
+  catch (e) { toast(e.message); }
+}
+async function clearStuck() {
+  if (!confirm('Cancel every active ride that is more than 2 hours old?')) return;
+  try { var r = await api('/admin/v2/rides/clear-stuck', { older_than_minutes: 120 }); toast(r.cancelled + ' stuck ride(s) cancelled'); refreshLive(); }
+  catch (e) { toast(e.message); }
 }
 $('secret').value = secret();
 load();

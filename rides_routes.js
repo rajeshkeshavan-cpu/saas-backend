@@ -75,7 +75,19 @@ module.exports = function mountRides(app, ctx) {
   }
 
   // a request nobody answered within 3 minutes is cancelled by the system
+  const STUCK_RIDE_MS = 8 * 60 * 60 * 1000; // an accepted/started ride untouched for 8 hours is a leftover, not a real trip
   function expireIfStale(ride) {
+    if (ride && ['ACCEPTED', 'ARRIVED', 'STARTED'].includes(ride.status)) {
+      const last = Math.max(Date.parse(ride.created_at) || 0, Date.parse(ride.accepted_at) || 0, Date.parse(ride.arrived_at) || 0, Date.parse(ride.started_at) || 0);
+      if (last && Date.now() - last > STUCK_RIDE_MS) {
+        ride.status = 'CANCELLED';
+        ride.cancelled_by = 'system';
+        ride.cancel_reason = 'Expired - never completed';
+        ride.cancelled_at = new Date().toISOString();
+        saveRide(ride);
+        return true;
+      }
+    }
     if (ride && ride.status === 'REQUESTED' && Date.now() - Date.parse(ride.created_at) > REQUEST_EXPIRY_MS) {
       ride.status = 'CANCELLED';
       ride.cancelled_by = 'system';
@@ -374,6 +386,41 @@ module.exports = function mountRides(app, ctx) {
       emitRide('ride:cancelled', ride);
     }
     res.json({ success: true, ride: publicRide(ride) });
+  });
+
+  // ---- admin clean-up (the /admin gate in index.js requires the admin secret) ----
+  async function adminCancel(ride, reason) {
+    ride.status = 'CANCELLED';
+    ride.cancelled_by = 'admin';
+    ride.cancel_reason = String(reason || 'Cancelled by admin').slice(0, 200);
+    ride.cancelled_at = new Date().toISOString();
+    await saveRide(ride);
+    chat.delete(ride.ride_id);
+    emitRide('ride:cancelled', ride);
+  }
+  app.post('/admin/v2/ride/:id/cancel', async (req, res) => {
+    try {
+      const id = String(req.params.id);
+      const ride = rides.get(id) || (await allRides()).find((r) => r.ride_id === id);
+      if (!ride) return res.status(404).json({ error: 'Ride not found' });
+      if (ride.status === 'COMPLETED') return res.status(409).json({ error: 'Ride already completed' });
+      if (ride.status !== 'CANCELLED') await adminCancel(ride, (req.body && req.body.reason) || 'Cancelled by admin');
+      res.json({ ok: true, ride: publicRide(ride) });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+  });
+  app.post('/admin/v2/rides/clear-stuck', async (req, res) => {
+    try {
+      const mins = Math.max(0, Number(req.body && req.body.older_than_minutes) || 120);
+      const cutoff = Date.now() - mins * 60 * 1000;
+      let n = 0;
+      for (const r of await allRides()) {
+        if (!['REQUESTED', 'ACCEPTED', 'ARRIVED', 'STARTED'].includes(r.status)) continue;
+        if ((Date.parse(r.created_at) || 0) > cutoff) continue;
+        await adminCancel(r, 'Cleared by admin (stuck ride)');
+        n++;
+      }
+      res.json({ ok: true, cancelled: n });
+    } catch (e) { res.status(500).json({ error: e.message }); }
   });
 
   app.post('/rides/:id/arrived', async (req, res) => {
