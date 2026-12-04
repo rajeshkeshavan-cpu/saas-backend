@@ -576,8 +576,50 @@ app.post('/driver/subscription/activate', async (req, res) => {
   try {
     const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim();
     const driverId = getDriverIdFromToken(rawAuth);
-    const { plan_id, vehicle, period, price, payment_id } = req.body;
-    
+    const { plan_id, payment_id } = req.body;
+    // Plans live on the server. The app can no longer choose its own price or period.
+    const PLANS = {
+      AUTO_DAILY: { vehicle: 'AUTO', period: 'daily', price: 25 }, AUTO_WEEKLY: { vehicle: 'AUTO', period: 'weekly', price: 150 }, AUTO_MONTHLY: { vehicle: 'AUTO', period: 'monthly', price: 499 },
+      TAXI_DAILY: { vehicle: 'TAXI', period: 'daily', price: 50 }, TAXI_WEEKLY: { vehicle: 'TAXI', period: 'weekly', price: 299 }, TAXI_MONTHLY: { vehicle: 'TAXI', period: 'monthly', price: 999 }
+    };
+    const plan = PLANS[String(plan_id || '').toUpperCase()];
+    if (!driverId) return res.status(401).json({ ok: false, error: 'Please log in again' });
+    if (!plan) return res.status(400).json({ ok: false, error: 'Unknown plan' });
+    const vehicle = plan.vehicle, period = plan.period, price = plan.price;
+    const SUPER = ['DRV_E90F74', 'DRV_EAD55B'];
+    if (!SUPER.includes(driverId)) {
+      // 1) ask Razorpay itself whether this payment is real
+      if (!payment_id || !/^pay_[A-Za-z0-9]+$/.test(String(payment_id))) return res.status(402).json({ ok: false, error: 'Payment not verified' });
+      const rz = (method, path) => new Promise((resolve) => {
+        const kid = process.env.RAZORPAY_KEY_ID, ks = process.env.RAZORPAY_KEY_SECRET;
+        if (!kid || !ks) return resolve({ status: 0, json: { error: 'Razorpay keys missing on server' } });
+        const body = method === 'POST' ? JSON.stringify({ amount: price * 100, currency: 'INR' }) : '';
+        const rq = https.request({ hostname: 'api.razorpay.com', port: 443, path, method, headers: Object.assign({ Authorization: 'Basic ' + Buffer.from(kid + ':' + ks).toString('base64') }, body ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) } : {}) }, (r) => {
+          let d = ''; r.on('data', (c) => d += c); r.on('end', () => { let j = {}; try { j = JSON.parse(d); } catch (e) {} resolve({ status: r.statusCode, json: j }); });
+        });
+        rq.on('error', (e) => resolve({ status: 0, json: { error: e.message } }));
+        rq.setTimeout(15000, () => { rq.destroy(); });
+        if (body) rq.write(body);
+        rq.end();
+      });
+      let pay = await rz('GET', '/v1/payments/' + payment_id);
+      if (pay.status !== 200) return res.status(402).json({ ok: false, error: 'Payment not found at Razorpay' });
+      if (pay.json.status === 'authorized') { await rz('POST', '/v1/payments/' + payment_id + '/capture'); pay = await rz('GET', '/v1/payments/' + payment_id); }
+      const pj = pay.json || {};
+      if (pj.status !== 'captured') return res.status(402).json({ ok: false, error: 'Payment is ' + (pj.status || 'not complete') });
+      if (Number(pj.amount) < price * 100) return res.status(402).json({ ok: false, error: 'Paid amount is less than the plan price' });
+      if (pj.notes && pj.notes.driver_id && pj.notes.driver_id !== driverId) return res.status(402).json({ ok: false, error: 'Payment belongs to another driver' });
+      if (pj.created_at && (Date.now() / 1000 - pj.created_at) > 3 * 3600) return res.status(402).json({ ok: false, error: 'Payment is too old to use' });
+      // 2) one payment can only be used once
+      try {
+        const used = await supabase.from('driver_subscriptions').select('driver_id').eq('payment_id', payment_id).limit(1);
+        if (used.data && used.data.length) {
+          if (used.data[0].driver_id === driverId) { const cur = await supabase.from('driver_subscriptions').select('*').eq('driver_id', driverId).maybeSingle(); return res.json({ ok: true, subscription: cur.data, message: 'Already activated' }); }
+          return res.status(409).json({ ok: false, error: 'This payment was already used' });
+        }
+      } catch (e) { /* if the lookup fails we still have the Razorpay check above */ }
+    }
+
     let expiry = new Date();
     if (period === 'daily') expiry.setDate(expiry.getDate() + 1);
     else if (period === 'weekly') expiry.setDate(expiry.getDate() + 7);
@@ -601,7 +643,7 @@ app.post('/driver/subscription/activate', async (req, res) => {
         vehicle_type: vehicle,
         period: period,
         price: price,
-        payment_id: payment_id || 'test_'+Date.now(),
+        payment_id: payment_id || ('admin_' + Date.now()),
         updated_at: new Date().toISOString()
       };
       const { data, error } = await supabase.from('driver_subscriptions').upsert(payload, { onConflict: 'driver_id' }).select().maybeSingle();
