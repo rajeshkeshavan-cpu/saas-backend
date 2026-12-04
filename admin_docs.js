@@ -212,6 +212,7 @@ const PAGE = `<!DOCTYPE html>
 <header>
   <h1>🚖 Urban<span>Ride</span> · Driver verification</h1>
   <div class="secret">
+    <a href="/admin-v95-old" target="_blank" style="color:#fff;margin-right:12px;font-weight:600;text-decoration:none">🗺 Live map &amp; drivers</a>
     <input id="secret" type="password" placeholder="Admin secret">
     <button class="btn-y" onclick="saveSecret()">Load</button>
   </div>
