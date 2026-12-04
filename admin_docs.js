@@ -3,7 +3,7 @@
 // Needs the admin secret in the "x-admin-secret" header (same secret the old admin pages use).
 
 module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }) {
-  const SECRETS = [process.env.ADMIN_SECRET, 'urbanride-admin-2024-secret-key'].filter(Boolean);
+  const SECRETS = [process.env.ADMIN_SECRET].filter(Boolean); // no built-in default: if ADMIN_SECRET is unset, admin login is closed
   const BUCKET = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
 
   // Documents every driver must upload. Police verification and badge are for taxis only.
