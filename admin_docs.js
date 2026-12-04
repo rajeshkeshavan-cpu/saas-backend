@@ -316,6 +316,7 @@ async function suspend(id) {
   if (!confirm('Suspend this driver? They will be taken offline.')) return;
   try { await api('/admin/v2/driver/' + id + '/suspend', {}); toast('Driver suspended'); await load(); } catch (e) { toast(e.message); }
 }
+try { var k = new URLSearchParams(location.search).get('key'); if (k) { localStorage.setItem('adm', k); history.replaceState(null, '', location.pathname); } } catch (e) {}
 $('secret').value = secret();
 load();
 </script>
