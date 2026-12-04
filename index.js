@@ -111,6 +111,8 @@ app.post('/driver/register', async (req,res)=>{
     const { phone, name, pin, vehicle_type, vehicle_number, pin_hash } = req.body;
     if(!phone || phone.length<10) return res.status(400).json({error:'Valid phone required'});
     if(!supabase) return res.status(500).json({error:'No supabase'});
+    { const { data: dup } = await supabase.from('drivers').select('driver_id').eq('phone', phone.toString()).limit(1);
+      if (dup && dup.length) return res.status(409).json({error:'This phone is already registered. Please log in.'}); }
     let finalHash = pin_hash;
     if(!finalHash && pin){ finalHash = await bcrypt.hash(pin.toString(), 10); }
     if(!finalHash) return res.status(400).json({error:'PIN required'});
