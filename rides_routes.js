@@ -618,6 +618,7 @@ module.exports = function mountRides(app, ctx) {
     if (!viewer) return;
     const out = publicRide(ride);
     if (viewer.role === 'driver' && ride.driver_id !== viewer.id) { out.customer_phone = ''; out.passenger_phone = ''; } // phone only after you accepted
+    if (viewer.role === 'customer' && viewer.id && ride.customer_id === viewer.id && ['REQUESTED', 'ACCEPTED', 'ARRIVED'].includes(ride.status)) out.customer_pin = ride.customer_pin;
     res.json(out);
   });
 
@@ -646,6 +647,8 @@ module.exports = function mountRides(app, ctx) {
       res.json(list.slice(0, limit).map((r) => {
         const o = publicRide(r);
         if (hideRiderPhone && r.driver_id !== who.id) { o.customer_phone = ''; o.passenger_phone = ''; }
+        // the rider (and only that rider) gets their own trip PIN back, e.g. after switching apps
+        if (who.role === 'customer' && who.id && r.customer_id === who.id && ['REQUESTED', 'ACCEPTED', 'ARRIVED'].includes(r.status)) o.customer_pin = r.customer_pin;
         return o;
       }));
     } catch (e) {
