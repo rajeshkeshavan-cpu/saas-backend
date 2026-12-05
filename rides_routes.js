@@ -61,19 +61,24 @@ module.exports = function mountRides(app, ctx) {
     return null;
   }
 
+  // Every app polls /rides every few seconds. Reading ALL rides from Redis each time was the main bandwidth drain,
+  // so Redis is read at most once every 5 minutes (and right after a restart); memory is always the newest copy.
+  let ridesLoadedAt = 0;
+  const RIDES_REFRESH_MS = 5 * 60 * 1000;
   async function allRides() {
-    const merged = new Map();
-    try {
-      const all = await redis.hgetall(RIDES_KEY(TENANT));
-      Object.values(all || {}).forEach((v) => {
-        try {
-          const r = JSON.parse(v);
-          if (r && r.ride_id) merged.set(r.ride_id, r);
-        } catch (e) {}
-      });
-    } catch (e) {}
-    rides.forEach((r) => merged.set(r.ride_id, r)); // memory is newest
-    return Array.from(merged.values());
+    if (Date.now() - ridesLoadedAt > RIDES_REFRESH_MS) {
+      ridesLoadedAt = Date.now();
+      try {
+        const all = await redis.hgetall(RIDES_KEY(TENANT));
+        Object.values(all || {}).forEach((v) => {
+          try {
+            const r = JSON.parse(v);
+            if (r && r.ride_id && !rides.has(r.ride_id)) rides.set(r.ride_id, r);
+          } catch (e) {}
+        });
+      } catch (e) { ridesLoadedAt = 0; }
+    }
+    return Array.from(rides.values());
   }
 
   // a request nobody answered within 3 minutes is cancelled by the system
@@ -171,11 +176,16 @@ module.exports = function mountRides(app, ctx) {
     }
   }
 
+  const locWrittenAt = new Map();
   async function setDriverLocation(tenant, driver_id, lat, lng) {
     global.onlineDrivers[driver_id] = { driver_id, lat, lng, last_seen: Date.now(), online: true };
+    // memory is updated on every ping; Redis only every 15 s per driver (it is just a restart backup)
+    const nowMs = Date.now();
+    if (nowMs - (locWrittenAt.get(driver_id) || 0) < 15000) return;
+    locWrittenAt.set(driver_id, nowMs);
     try {
       await redis.hset(`driver:${driver_id}:location`, { lat, lng, updated_at: Date.now() });
-      await redis.expire(`driver:${driver_id}:location`, 120);
+      await redis.expire(`driver:${driver_id}:location`, 180);
       await redis.geoadd(`tenant:${tenant || TENANT}:drivers:geo`, lng, lat, driver_id);
     } catch (e) {
       console.log('location redis error', e.message); // in-memory list still works
@@ -194,6 +204,7 @@ module.exports = function mountRides(app, ctx) {
     res.json({ success: true });
   });
 
+  let driversRedisAt = 0;
   app.get('/drivers', async (req, res) => {
     const now = Date.now();
     const out = new Map();
@@ -208,6 +219,9 @@ module.exports = function mountRides(app, ctx) {
     }
     try {
       // after a server restart the memory list is empty, redis still has drivers heard from in the last 2 min
+      // (only asked when memory has nobody online, and at most every 30 s)
+      if (out.size > 0 || Date.now() - driversRedisAt < 30000) throw new Error('skip');
+      driversRedisAt = Date.now();
       const keys = await redis.keys('driver:*:location');
       for (const key of keys) {
         const id = key.split(':')[1];
