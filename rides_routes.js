@@ -51,6 +51,8 @@ module.exports = function mountRides(app, ctx) {
     try {
       const data = await redis.hget(RIDES_KEY(TENANT), rideId);
       if (data) {
+        const already = rides.get(rideId); // another request may have loaded it while we waited
+        if (already) return already;
         r = JSON.parse(data);
         rides.set(rideId, r);
         return r;
