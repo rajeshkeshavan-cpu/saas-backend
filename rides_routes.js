@@ -399,6 +399,13 @@ module.exports = function mountRides(app, ctx) {
     ride.status = 'ACCEPTED';
     ride.driver_id = driver_id;
     ride.accepted_at = new Date().toISOString();
+    // give the rider the driver's number and name so the Call Driver button works for every driver
+    try {
+      if (supabase) {
+        const { data: drv } = await supabase.from('drivers').select('phone,name').eq('driver_id', driver_id).maybeSingle();
+        if (drv) { ride.driver_phone = drv.phone || ride.driver_phone; ride.driver_name = drv.name || ride.driver_name; }
+      }
+    } catch (e) { console.log('driver phone lookup failed:', e.message); }
     await saveRide(ride);
     emitRide('ride:accepted', ride);
     res.json({ success: true, ride: publicRide(ride) }); // everything the driver needs, except the rider's secret trip PIN
