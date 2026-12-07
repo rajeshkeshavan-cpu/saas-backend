@@ -53,7 +53,7 @@ module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }
       if (!supabase) return res.status(500).json({ error: 'No database' });
       const { data: drivers, error } = await supabase
         .from('drivers')
-        .select('driver_id,name,phone,vehicle_type,vehicle_number,status,rejection_reason,created_at')
+        .select('driver_id,name,phone,vehicle_type,vehicle_number,upi_id,status,rejection_reason,created_at')
         .order('created_at', { ascending: false })
         .limit(300);
       if (error) return res.status(500).json({ error: error.message });
@@ -289,7 +289,7 @@ function render() {
     var st = String(d.status || '').toUpperCase();
     if (FILTER === 'review' && st === 'VERIFIED') return false;
     if (FILTER === 'verified' && st !== 'VERIFIED') return false;
-    var hay = [d.name, d.phone, d.driver_id, d.vehicle_number].join(' ').toLowerCase();
+    var hay = [d.name, d.phone, d.driver_id, d.vehicle_number, d.upi_id].join(' ').toLowerCase();
     return !q || hay.indexOf(q) >= 0;
   });
   rows.sort(function (a, b) { return (String(b.status).toUpperCase() === 'UNDER_REVIEW') - (String(a.status).toUpperCase() === 'UNDER_REVIEW'); });
@@ -316,6 +316,7 @@ function card(d) {
   if (st !== 'REJECTED' && st !== 'VERIFIED') acts += '<button class="btn-bad" onclick="reject(\\'' + d.driver_id + '\\')">Reject</button>';
   return '<div class="driver"><div class="dh"><div class="who"><b>' + esc(d.name || 'Driver') + '</b> <span class="pill ' + st + '">' + st.replace('_', ' ') + '</span>' + (st === 'UNDER_REVIEW' ? ' <b style="color:var(--warn)">● Submitted by driver - please review</b>' : '') +
     '<div>' + esc(d.phone) + ' · ' + esc(d.vehicle_type) + ' ' + esc(d.vehicle_number) + ' · ' + esc(d.driver_id) + '</div>' +
+    '<div style="margin-top:4px"><b>UPI:</b> ' + (d.upi_id ? '<code>' + esc(d.upi_id) + '</code>' + (/^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$/.test(d.upi_id) ? '' : ' <span style="color:#dc2626;font-weight:700">⚠ check format</span>') : '<span style="color:#dc2626;font-weight:700">not added - money would go nowhere</span>') + ' <small>(payments from riders go here - confirm it belongs to this driver)</small></div>' +
     (d.rejection_reason && st === 'REJECTED' ? '<div style="color:var(--bad)">Reason: ' + esc(d.rejection_reason) + '</div>' : '') + '</div>' +
     '<div class="prog">' + c.up + ' of ' + c.total + ' documents uploaded' + (d.taxi ? '' : '<br>Auto: no police verification or badge needed') + '</div>' +
     '<div class="acts">' + acts + '</div></div><div class="docs">' + docs + '</div></div>';
