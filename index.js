@@ -467,11 +467,12 @@ app.get('/driver/docs/:type/url', async (req,res)=>{
 app.post('/driver/upi', async (req, res) => {
   try {
     const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim(); const driverId = getDriverIdFromToken(rawAuth); const { upi_id } = req.body;
-    if (!upi_id || !upi_id.includes('@')) return res.status(400).json({ error: 'Invalid UPI ID' }); let driver = null;
+    const cleanedUpi = String(upi_id || '').replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$/.test(cleanedUpi)) return res.status(400).json({ error: 'Enter a valid UPI ID like name@bank' }); let driver = null;
     const { data: d1 } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle(); driver = d1;
     if (!driver) { const { data: d2 } = await supabase.from('drivers').select('*').eq('phone', driverId).maybeSingle(); driver = d2; }
     if (!driver) return res.status(404).json({ error: 'Driver not found' });
-    const { data, error } = await supabase.from('drivers').update({ upi_id: upi_id.trim(), updated_at: new Date().toISOString() }).eq('driver_id', driver.driver_id).select().maybeSingle();
+    const { data, error } = await supabase.from('drivers').update({ upi_id: cleanedUpi, updated_at: new Date().toISOString() }).eq('driver_id', driver.driver_id).select().maybeSingle();
     if (error) return res.status(500).json({ error: error.message }); res.json({ ok: true, driver: data, upi_id: data.upi_id });
   } catch(e){ res.status(500).json({ error: e.message }); }
 });
