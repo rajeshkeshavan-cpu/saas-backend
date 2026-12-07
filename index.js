@@ -56,7 +56,7 @@ const rides = new Map();
 global.onlineDrivers = {};
 const multer = require('multer');
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10*1024*1024 } });
-const ALL_DOCS = ['SELFIE','DL','RC','AADHAAR','PERMIT','INSURANCE','POLICE','POLICE_VERIFICATION','BADGE','FITNESS','DL_FRONT','DL_BACK','RC_FRONT','RC_BACK','AADHAAR_FRONT','AADHAAR_BACK'];
+const ALL_DOCS = ['SELFIE','SELFIE_CHECK','DL','RC','AADHAAR','PERMIT','INSURANCE','POLICE','POLICE_VERIFICATION','BADGE','FITNESS','DL_FRONT','DL_BACK','RC_FRONT','RC_BACK','AADHAAR_FRONT','AADHAAR_BACK'];
 const JWT_SECRET = process.env.JWT_SECRET || 'urbanride_secret';
 let razorpayInstance = null;
 function authenticate(req,res,next){
@@ -410,7 +410,24 @@ app.post('/driver/docs/upload', (req, res) => {
       if (mime === 'application/octet-stream' || !mime.startsWith('image/')) { mime = ext === 'png' ? 'image/png' : 'image/jpeg'; }
       const { error: upErr } = await supabase.storage.from(process.env.DRIVER_DOCS_BUCKET || 'driver-docs').upload(fileName, file.buffer, { contentType: mime, upsert: true });
       if (upErr) return res.status(500).json({ error: upErr.message });
+      const DOCS_BUCKET = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
       const { data: existing } = await supabase.from('driver_documents').select('*').eq('driver_id', driver.driver_id).eq('doc_type', type).maybeSingle();
+      if (type === 'SELFIE_CHECK') {
+        // the twice-a-week selfie: only the latest one is kept, the previous file is deleted
+        if (existing && existing.storage_path && existing.storage_path !== fileName) { try { await supabase.storage.from(DOCS_BUCKET).remove([existing.storage_path]); } catch (e) {} }
+        // a driver who has no reference selfie yet (registered before this feature): this first photo also becomes the reference, for the admin to confirm
+        const { data: ref } = await supabase.from('driver_documents').select('doc_type').eq('driver_id', driver.driver_id).eq('doc_type', 'SELFIE').maybeSingle();
+        if (!ref) {
+          const refName = `${driver.driver_id}/SELFIE_${Date.now()}.${ext}`;
+          const up2 = await supabase.storage.from(DOCS_BUCKET).upload(refName, file.buffer, { contentType: mime, upsert: true });
+          if (!up2.error) await supabase.from('driver_documents').insert({ driver_id: driver.driver_id, doc_type: 'SELFIE', storage_path: refName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() });
+        }
+      }
+      if (type === 'SELFIE' && existing && String(existing.status || '').toUpperCase() === 'APPROVED') {
+        // the reference photo cannot be swapped once the admin approved it
+        try { await supabase.storage.from(DOCS_BUCKET).remove([fileName]); } catch (e) {}
+        return res.status(409).json({ error: 'Your reference selfie is already approved. Contact support to change it.' });
+      }
       if (existing) { await supabase.from('driver_documents').update({ storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }).eq('driver_id', driver.driver_id).eq('doc_type', type); }
       else { await supabase.from('driver_documents').insert({ driver_id: driver.driver_id, doc_type: type, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }); }
       const { data: urlData } = supabase.storage.from(process.env.DRIVER_DOCS_BUCKET || 'driver-docs').getPublicUrl(fileName);
