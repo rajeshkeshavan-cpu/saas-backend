@@ -417,7 +417,7 @@ module.exports = function mountRides(app, ctx) {
     try {
       if (supabase) {
         const { data: drv } = await supabase.from('drivers').select('phone,name,upi_id,vehicle_number').eq('driver_id', driver_id).maybeSingle();
-        if (drv) { if (drv.vehicle_number) ride.vehicle_number = drv.vehicle_number; ride.driver_phone = drv.phone || ride.driver_phone; ride.driver_name = drv.name || ride.driver_name; if (drv.upi_id) ride.driver_upi = drv.upi_id; }
+        if (drv) { if (drv.vehicle_number) ride.vehicle_number = drv.vehicle_number; ride.driver_phone = drv.phone || ride.driver_phone; ride.driver_name = drv.name || ride.driver_name; if (drv.upi_id) ride.driver_upi = String(drv.upi_id).replace(/\s+/g, ''); }
       }
     } catch (e) { console.log('driver phone lookup failed:', e.message); }
     await saveRide(ride);
