@@ -1771,6 +1771,7 @@ try { pricingMod = require('./pricing'); pricingMod(app, { redis, customerAcc, r
 try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
 
 try { require('./admin_docs')(app, { supabase, getDriverIdFromToken }); } catch(e) { console.log('admin_docs not mounted:', e.message); }
+try { require('./pin_reset')(app, { supabase, bcrypt, crypto }); } catch(e) { console.log('pin_reset not mounted:', e.message); }
 
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, '0.0.0.0', () => console.log(`✅ Backend V97 FIX RAZORPAY AMOUNT + DRIVER/ME + GOVT + RATING - PORT ${PORT}`));
