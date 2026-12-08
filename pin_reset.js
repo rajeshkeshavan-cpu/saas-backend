@@ -197,6 +197,7 @@ const PAGE = `<!DOCTYPE html>
   <button onclick="save()">Open</button> <span id="msg" class="muted"></span>
  </div>
  <div id="big"><div id="bigtxt"></div><div class="pin" id="bigpin"></div>
+  <p><a id="wa" target="_blank" rel="noopener" style="display:inline-block;padding:10px 18px;background:#25d366;color:#fff;border-radius:6px;text-decoration:none;font-weight:700">Send on WhatsApp</a></p>
   <div class="muted">Tell this PIN only to the person, after you have checked it is really them. It works once, for 24 hours. They enter it in the app under Forgot PIN, then choose a new PIN.</div></div>
  <div class="card">
   <b>Issue a temporary PIN for a phone number</b><br><br>
@@ -226,6 +227,10 @@ function showPin(j){
   document.getElementById('big').style.display = 'block';
   document.getElementById('bigtxt').textContent = (j.role === 'driver' ? 'Driver ' : 'Customer ') + (j.name || '') + ' (' + j.phone + ') - temporary PIN:';
   document.getElementById('bigpin').textContent = j.temp_pin;
+  var num = String(j.phone).replace(/[^0-9]/g, ''); if (num.length === 10) num = '91' + num;
+  var who = j.role === 'driver' ? 'Urban Ride Partner' : 'Urban Ride';
+  var text = 'Your ' + who + ' temporary PIN is ' + j.temp_pin + '. It works once and expires in ' + (j.hours || 24) + ' hours. Open the app, tap Forgot PIN, tap "I already have a temporary PIN", enter this PIN and choose a new PIN. Do not share it with anyone.';
+  document.getElementById('wa').href = 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
   window.scrollTo(0, 0);
 }
 async function issue(id){ try { showPin(await api('/admin/pin-resets/issue', { id: id })); load(); } catch(e){ say(e.message); } }
