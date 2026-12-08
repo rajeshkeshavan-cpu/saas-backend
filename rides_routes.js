@@ -106,10 +106,25 @@ module.exports = function mountRides(app, ctx) {
     return false;
   }
 
+  // SOCKET_AUTH_ENFORCE=true on Render: ride events go only to the two people on the ride (their private room)
+  // and, with the rider's phone number removed, to logged-in drivers (so they can see new requests and dismiss taken ones).
+  // While it is not "true" everything is broadcast to everybody, exactly as before, so old app versions keep working.
+  const SOCK_ENFORCE = () => String(process.env.SOCKET_AUTH_ENFORCE || '').toLowerCase() === 'true';
   function emitRide(event, ride, alsoRoom = true) {
     const pub = publicRide(ride);
-    io.emit(event, pub);
-    if (alsoRoom) io.to(`ride_${ride.ride_id}`).emit(event, pub);
+    if (!SOCK_ENFORCE()) {
+      io.emit(event, pub);
+      if (alsoRoom) io.to(`ride_${ride.ride_id}`).emit(event, pub);
+      return;
+    }
+    const room = `ride_${ride.ride_id}`;
+    io.to(room).emit(event, pub); // rider + assigned driver get the full ride
+    const redacted = { ...pub, customer_phone: '', passenger_phone: '', passenger_name: null };
+    const ids = io.sockets && io.sockets.adapter && io.sockets.adapter.rooms && io.sockets.adapter.rooms.get('drivers');
+    if (ids) for (const id of ids) {
+      const sk = io.sockets.sockets && io.sockets.sockets.get(id);
+      if (sk && !(sk.rooms && sk.rooms.has(room))) sk.emit(event, redacted);
+    }
   }
 
   // ---------------------------------------------------------------- chat
@@ -235,34 +250,94 @@ module.exports = function mountRides(app, ctx) {
   });
 
   // ---------------------------------------------------------------- sockets
+  // Each app sends its login token when it connects (Authorization header or auth.token). Who it is gets decided here,
+  // once, and every event below is checked against that. SOCKET_AUTH_ENFORCE=true turns refusing on; until then
+  // the server only writes "SOCKET-AUTH would block ..." lines to the log and behaves as before.
+  const userSockets = new Map(); // "driver:DRV_1" / "customer:CUS_1" -> Set of sockets
+  const FINAL = new Set(['COMPLETED', 'CANCELLED', 'DECLINED', 'PAID']);
+  function joinUserToRide(role, id, rideId) {
+    const set = userSockets.get(`${role}:${id}`);
+    if (set) set.forEach((sk) => { try { sk.join(`ride_${rideId}`); } catch (e) {} });
+  }
+  function sockLog(socket, what) {
+    const a = socket._actor || { role: null };
+    console.log(`SOCKET-AUTH ${SOCK_ENFORCE() ? 'BLOCKED' : 'would block'} ${what} role=${a.role || 'none'}`);
+  }
+  function isMember(actor, ride) {
+    if (!actor || !ride) return false;
+    if (actor.role === 'admin') return true;
+    return (actor.role === 'driver' && ride.driver_id === actor.id) || (actor.role === 'customer' && ride.customer_id === actor.id);
+  }
+  io.use(async (socket, next) => {
+    try {
+      const h = socket.handshake || {};
+      const tok = String((h.auth && h.auth.token) || (h.headers && h.headers.authorization) || (h.query && h.query.token) || '').replace(/^Bearer\s+/i, '').trim();
+      socket._actor = await actorOf({ headers: { authorization: 'Bearer ' + tok } });
+    } catch (e) { socket._actor = { role: null }; }
+    if (!socket._actor.role) {
+      sockLog(socket, 'connect');
+      if (SOCK_ENFORCE()) return next(new Error('Please log in again'));
+    }
+    next();
+  });
+
   io.on('connection', (socket) => {
+    const actor = socket._actor || { role: null };
+    if (actor.role === 'driver' || actor.role === 'customer') {
+      const key = `${actor.role}:${actor.id}`;
+      if (!userSockets.has(key)) userSockets.set(key, new Set());
+      userSockets.get(key).add(socket);
+      if (actor.role === 'driver') socket.join('drivers');
+      socket.join('authed');
+      // reconnecting in the middle of a ride: put the person straight back into the ride's room
+      for (const r of rides.values()) {
+        if (FINAL.has(r.status)) continue;
+        if ((actor.role === 'driver' && r.driver_id === actor.id) || (actor.role === 'customer' && r.customer_id === actor.id)) socket.join(`ride_${r.ride_id}`);
+      }
+      socket.on('disconnect', () => { const set = userSockets.get(key); if (set) { set.delete(socket); if (!set.size) userSockets.delete(key); } });
+    }
+
     socket.on('driver:location:update', async (data) => {
       try {
         const driver_id = String((data && data.driver_id) || '').trim();
         const lat = num(data && data.lat);
         const lng = num(data && data.lng);
         if (!driver_id || !validLatLng(lat, lng)) return;
+        if (!(actor.role === 'driver' && actor.id === driver_id)) { sockLog(socket, 'driver:location:update'); if (SOCK_ENFORCE()) return; }
         if (!(await driverAllowed(driver_id))) return;
         await setDriverLocation((data && data.tenant_id) || TENANT, driver_id, lat, lng);
-        io.emit('driver:location', { driver_id, lat, lng });
+        if (SOCK_ENFORCE()) io.to('authed').emit('driver:location', { driver_id, lat, lng });
+        else io.emit('driver:location', { driver_id, lat, lng });
       } catch (e) {
         console.log('socket location error', e.message);
       }
     });
-    socket.on('join:ride', (rideId) => {
+
+    async function joinIfMember(rideId, what) {
       try {
         const r = typeof rideId === 'string' ? rideId : rideId && (rideId.ride_id || rideId.rideId);
-        if (r && typeof r === 'string') socket.join(`ride_${r}`);
+        if (!r || typeof r !== 'string') return;
+        const ride = rides.get(r) || (await getRide(r));
+        if (!isMember(actor, ride)) { sockLog(socket, `${what} ${r}`); if (SOCK_ENFORCE()) return; }
+        socket.join(`ride_${r}`);
       } catch (e) {}
-    });
-    socket.on('driver:join', (data) => {
+    }
+    socket.on('join:ride', (rideId) => joinIfMember(rideId, 'join:ride'));
+    socket.on('driver:join', (data) => joinIfMember(data && (data.ride_id || data.rideId), 'driver:join'));
+
+    async function onMessage(data) {
       try {
-        const r = data && (data.ride_id || data.rideId);
-        if (r && typeof r === 'string') socket.join(`ride_${r}`);
-      } catch (e) {}
-    });
-    socket.on('ride_message', handleSocketMessage);
-    socket.on('ride:message', handleSocketMessage);
+        const rideId = data && (data.ride_id || data.rideId);
+        if (!rideId) return;
+        const ride = rides.get(rideId) || (await getRide(rideId));
+        if (!isMember(actor, ride)) { sockLog(socket, `message ${rideId}`); if (SOCK_ENFORCE()) return; }
+        // when enforcing, who sent it comes from the login, not from what the app claims
+        if (SOCK_ENFORCE() && (actor.role === 'driver' || actor.role === 'customer')) data = { ...data, from: actor.role };
+        handleSocketMessage(data);
+      } catch (e) { console.log('socket message error', e.message); }
+    }
+    socket.on('ride_message', onMessage);
+    socket.on('ride:message', onMessage);
   });
 
   // ---------------------------------------------------------------- ride request
@@ -341,7 +416,8 @@ module.exports = function mountRides(app, ctx) {
       };
       await saveRide(ride);
       console.log(`Ride ${ride_id} Rs ${fare} (${fareSource}) ${vehicle} for ${cust.customer_id}`);
-      io.emit('ride:request', publicRide(ride));
+      joinUserToRide('customer', cust.customer_id, ride_id);
+      emitRide('ride:request', ride);
       res.json({ success: true, ride }); // the requesting customer gets the PIN, nobody else does
     } catch (e) {
       console.error('rides/request error', e);
@@ -421,6 +497,7 @@ module.exports = function mountRides(app, ctx) {
       }
     } catch (e) { console.log('driver phone lookup failed:', e.message); }
     await saveRide(ride);
+    joinUserToRide('driver', driver_id, ride.ride_id);
     emitRide('ride:accepted', ride);
     res.json({ success: true, ride: publicRide(ride) }); // everything the driver needs, except the rider's secret trip PIN
   });
