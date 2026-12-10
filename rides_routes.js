@@ -259,9 +259,9 @@ module.exports = function mountRides(app, ctx) {
     const set = userSockets.get(`${role}:${id}`);
     if (set) set.forEach((sk) => { try { sk.join(`ride_${rideId}`); } catch (e) {} });
   }
-  function sockLog(socket, what) {
+  function sockLog(socket, what, extra) {
     const a = socket._actor || { role: null };
-    console.log(`SOCKET-AUTH ${SOCK_ENFORCE() ? 'BLOCKED' : 'would block'} ${what} role=${a.role || 'none'}`);
+    console.log(`SOCKET-AUTH ${SOCK_ENFORCE() ? 'BLOCKED' : 'would block'} ${what} role=${a.role || 'none'}${a.id ? ' id=' + a.id : ''}${extra ? ' ' + extra : ''}`);
   }
   function isMember(actor, ride) {
     if (!actor || !ride) return false;
@@ -303,7 +303,7 @@ module.exports = function mountRides(app, ctx) {
         const lat = num(data && data.lat);
         const lng = num(data && data.lng);
         if (!driver_id || !validLatLng(lat, lng)) return;
-        if (!(actor.role === 'driver' && actor.id === driver_id)) { sockLog(socket, 'driver:location:update'); if (SOCK_ENFORCE()) return; }
+        if (!(actor.role === 'driver' && actor.id === driver_id)) { sockLog(socket, 'driver:location:update', 'claimed=' + driver_id); if (SOCK_ENFORCE()) return; }
         if (!(await driverAllowed(driver_id))) return;
         await setDriverLocation((data && data.tenant_id) || TENANT, driver_id, lat, lng);
         if (SOCK_ENFORCE()) io.to('authed').emit('driver:location', { driver_id, lat, lng });
@@ -318,7 +318,7 @@ module.exports = function mountRides(app, ctx) {
         const r = typeof rideId === 'string' ? rideId : rideId && (rideId.ride_id || rideId.rideId);
         if (!r || typeof r !== 'string') return;
         const ride = rides.get(r) || (await getRide(r));
-        if (!isMember(actor, ride)) { sockLog(socket, `${what} ${r}`); if (SOCK_ENFORCE()) return; }
+        if (!isMember(actor, ride)) { sockLog(socket, `${what} ${r}`, ride ? `ride_driver=${ride.driver_id || '-'} ride_customer=${ride.customer_id || '-'} status=${ride.status}` : 'ride=not-found'); if (SOCK_ENFORCE()) return; }
         socket.join(`ride_${r}`);
       } catch (e) {}
     }
@@ -330,7 +330,7 @@ module.exports = function mountRides(app, ctx) {
         const rideId = data && (data.ride_id || data.rideId);
         if (!rideId) return;
         const ride = rides.get(rideId) || (await getRide(rideId));
-        if (!isMember(actor, ride)) { sockLog(socket, `message ${rideId}`); if (SOCK_ENFORCE()) return; }
+        if (!isMember(actor, ride)) { sockLog(socket, `message ${rideId}`, ride ? `ride_driver=${ride.driver_id || '-'} ride_customer=${ride.customer_id || '-'}` : 'ride=not-found'); if (SOCK_ENFORCE()) return; }
         // when enforcing, who sent it comes from the login, not from what the app claims
         if (SOCK_ENFORCE() && (actor.role === 'driver' || actor.role === 'customer')) data = { ...data, from: actor.role };
         handleSocketMessage(data);
