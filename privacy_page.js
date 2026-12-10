@@ -1,0 +1,86 @@
+// privacy_page.js - public privacy policy page for the Urban Ride apps (needed by Google Play).
+// Mounted from index.js:  require('./privacy_page')(app);
+// Set SUPPORT_EMAIL on Render (the address people write to for questions and deletion requests).
+
+module.exports = function mountPrivacy(app) {
+  const email = () => String(process.env.SUPPORT_EMAIL || '').trim();
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+  function page() {
+    const mail = email();
+    const contact = mail ? `<a href="mailto:${esc(mail)}">${esc(mail)}</a>` : 'the support contact listed on our Google Play page';
+    return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Urban Ride - Privacy Policy</title>
+<style>
+ body{font-family:system-ui,Arial,sans-serif;max-width:820px;margin:0 auto;padding:24px 18px 60px;line-height:1.6;color:#1a1a1a}
+ h1{font-size:28px;margin-bottom:4px} h2{font-size:20px;margin-top:30px} .muted{color:#666;font-size:14px}
+ li{margin-bottom:6px} table{border-collapse:collapse;width:100%;font-size:14px} td,th{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top} th{background:#f4f4f4}
+</style></head><body>
+<h1>Privacy Policy</h1>
+<p class="muted">Urban Ride (customer app) and Urban Ride Partner (driver app) &middot; Last updated: 10 December 2026</p>
+
+<p>Urban Ride is operated by Rajesh Keshavan, Bangalore, Karnataka, India ("we", "us"). This policy explains what information the Urban Ride customer app and the Urban Ride Partner driver app collect, why, who we share it with, and the choices you have. By using the apps you agree to this policy.</p>
+
+<h2>1. Information we collect</h2>
+<table>
+<tr><th>Information</th><th>Who</th><th>Why</th></tr>
+<tr><td>Name and phone number</td><td>Riders, drivers</td><td>To create and log in to your account, to connect riders and drivers, and to let them call each other about a trip.</td></tr>
+<tr><td>PIN</td><td>Riders, drivers</td><td>To log you in. We store only a one-way encrypted (hashed) form, never the PIN itself.</td></tr>
+<tr><td>Precise location</td><td>Riders (while using the app), drivers (while online or on a trip)</td><td>To show nearby drivers, set pickup and drop points, route and track a trip, and calculate fares. Drivers' location is shared with the rider during a trip.</td></tr>
+<tr><td>Ride details: pickup, drop, fare, distance, time, status, ratings</td><td>Riders, drivers</td><td>To provide the trip, show your ride history and earnings, and resolve disputes.</td></tr>
+<tr><td>Chat messages between rider and driver</td><td>Riders, drivers</td><td>To let you communicate during a trip.</td></tr>
+<tr><td>Identity and vehicle documents (for example driving licence, vehicle registration, ID proof) and photos including a selfie</td><td>Drivers</td><td>To verify drivers before they can accept rides, and to check from time to time that the person driving is the verified driver.</td></tr>
+<tr><td>Vehicle number</td><td>Drivers</td><td>To show riders which vehicle is coming.</td></tr>
+<tr><td>UPI ID</td><td>Drivers</td><td>So riders can pay the driver directly by UPI.</td></tr>
+<tr><td>Payment details for driver subscriptions</td><td>Drivers</td><td>Handled by our payment provider (Razorpay). We receive the payment status and reference, not your card or bank details.</td></tr>
+<tr><td>Device and app information, crash and technical logs</td><td>Riders, drivers</td><td>To keep the service working, fix errors and prevent misuse.</td></tr>
+</table>
+<p>We do not collect your contacts, SMS messages, or photos other than the ones you choose to upload as driver documents or the selfie you take in the app.</p>
+
+<h2>2. How we use information</h2>
+<ul>
+<li>To provide the ride service: matching riders with drivers, navigation, fares, payments and ratings.</li>
+<li>To verify drivers and keep riders and drivers safe.</li>
+<li>To send you in-app notifications and sounds about ride requests, driver arrival and messages.</li>
+<li>To support you, investigate complaints and prevent fraud or misuse.</li>
+<li>To meet legal obligations.</li>
+</ul>
+<p>We do not sell your personal information, and we do not use it for third-party advertising.</p>
+
+<h2>3. Who we share it with</h2>
+<ul>
+<li><strong>The other person on your trip.</strong> A rider sees the driver's name, vehicle number, phone number, UPI ID and live location. A driver sees the rider's name, pickup and drop points and, after accepting, the rider's phone number.</li>
+<li><strong>Service providers</strong> that run the apps for us: Supabase (database and file storage), Render (server hosting), Upstash (temporary data cache), Razorpay (subscription payments), and map and routing services (such as Google Maps and OpenStreetMap-based routing). They process data only to provide their service to us.</li>
+<li><strong>Authorities</strong>, where the law requires it or to protect the safety of riders, drivers or others.</li>
+</ul>
+
+<h2>4. Location</h2>
+<p>The customer app uses location while it is open. The driver app uses location while the driver is online or on a trip, so riders can see the driver arriving. You can turn off location in your phone settings, but the apps cannot work properly without it.</p>
+
+<h2>5. Security</h2>
+<p>Data is sent over encrypted (HTTPS) connections. PINs are stored in hashed form. Access to driver documents is limited to our verification team. No system is perfectly secure, so we cannot guarantee absolute security.</p>
+
+<h2>6. How long we keep data</h2>
+<p>We keep your account information and ride history while your account is active. Driver documents are kept while the driver is registered and as long as needed for verification, safety and legal reasons. When you ask us to delete your account, we delete or anonymise your personal information, except what we must keep for legal, tax, fraud-prevention or dispute purposes.</p>
+
+<h2 id="delete">7. Your choices: access, correction and deletion</h2>
+<p>You can ask to see, correct or delete the information we hold about you, and to delete your account, by writing to ${contact} from the phone number registered on the account. Please include your registered phone number and whether you use the rider or driver app. We aim to respond within 30 days.</p>
+
+<h2>8. Children</h2>
+<p>The apps are not meant for people under 18, and we do not knowingly collect information from them.</p>
+
+<h2>9. Changes to this policy</h2>
+<p>We may update this policy. The latest version, with its date, will always be on this page. If a change is significant, we will tell you in the app.</p>
+
+<h2>10. Contact</h2>
+<p>Questions or requests about privacy: ${contact}.</p>
+</body></html>`;
+  }
+
+  app.get(['/privacy-policy', '/privacy'], (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.type('html').send(page());
+  });
+  console.log('✅ privacy page mounted');
+};
