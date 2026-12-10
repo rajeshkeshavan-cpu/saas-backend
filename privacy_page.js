@@ -78,6 +78,50 @@ module.exports = function mountPrivacy(app) {
 </body></html>`;
   }
 
+  function deletePage() {
+    const mail = email();
+    const contact = mail ? `<a href="mailto:${esc(mail)}">${esc(mail)}</a>` : 'the support contact listed on our Google Play page';
+    const subj = encodeURIComponent('Delete my Urban Ride account');
+    const link = mail ? `<a href="mailto:${esc(mail)}?subject=${subj}">${esc(mail)}</a>` : contact;
+    return `<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Urban Ride - Delete your account</title>
+<style>body{font-family:system-ui,Arial,sans-serif;max-width:760px;margin:0 auto;padding:24px 18px 60px;line-height:1.6;color:#1a1a1a}h1{font-size:28px}h2{font-size:20px;margin-top:28px}li{margin-bottom:6px}.box{background:#fff8e1;border:2px solid #ffc629;border-radius:10px;padding:14px 18px}</style></head><body>
+<h1>Delete your Urban Ride account</h1>
+<p>This page is for users of <strong>Urban Ride</strong> (rider app) and <strong>Urban Ride Partner</strong> (driver app), published by Rajesh Keshavan.</p>
+
+<h2>How to request deletion</h2>
+<div class="box"><ol>
+<li>Send an email to ${link} from your email app.</li>
+<li>Use the subject <em>"Delete my Urban Ride account"</em>.</li>
+<li>In the email, write the <strong>phone number</strong> registered on your account, and say whether it is the <strong>rider</strong> or <strong>driver</strong> account.</li>
+<li>We will contact you on that phone number to confirm it is you, then delete the account. We aim to finish within 30 days and will confirm when it is done.</li>
+</ol></div>
+<p>If you only want some of your data removed (for example, a document photo) without deleting the account, write to the same address and say which data.</p>
+
+<h2>What is deleted</h2>
+<ul>
+<li>Your name, phone number and login PIN (stored only in hashed form).</li>
+<li>Your profile and saved details, including a driver's UPI ID and vehicle number.</li>
+<li>Photos you uploaded: driver document photos and selfies.</li>
+<li>Chat messages and location data linked to your account.</li>
+</ul>
+
+<h2>What may be kept, and for how long</h2>
+<ul>
+<li><strong>Trip and payment records</strong> (date, route, fare, payment reference) may be kept for up to <strong>8 years</strong> for tax, accounting and legal reasons. After deletion they are kept without your name and phone number where the law allows.</li>
+<li><strong>Records needed to handle a safety complaint, fraud or a legal dispute</strong> may be kept until the matter is closed.</li>
+<li>Backups are overwritten within <strong>30 days</strong>.</li>
+</ul>
+<p>For more about the information we collect, see our <a href="/privacy-policy">Privacy Policy</a>.</p>
+</body></html>`;
+  }
+
+  app.get(['/delete-account', '/delete'], (req, res) => {
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.type('html').send(deletePage());
+  });
+
   app.get(['/privacy-policy', '/privacy'], (req, res) => {
     res.setHeader('Cache-Control', 'public, max-age=3600');
     res.type('html').send(page());
