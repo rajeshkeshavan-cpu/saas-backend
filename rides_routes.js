@@ -716,6 +716,11 @@ module.exports = function mountRides(app, ctx) {
     const out = publicRide(ride);
     if (viewer.role === 'driver' && ride.driver_id !== viewer.id) { out.customer_phone = ''; out.passenger_phone = ''; } // phone only after you accepted
     if (viewer.role === 'customer' && viewer.id && ride.customer_id === viewer.id && ['REQUESTED', 'ACCEPTED', 'ARRIVED'].includes(ride.status)) out.customer_pin = ride.customer_pin;
+    // how long ago the driver last sent a location (null = unknown), so the rider's app can warn when the driver has gone quiet
+    if (ride.driver_id && ['ACCEPTED', 'ARRIVED', 'STARTED'].includes(ride.status)) {
+      const seen = global.onlineDrivers && global.onlineDrivers[ride.driver_id];
+      out.driver_seen_s = seen && seen.last_seen ? Math.max(0, Math.round((Date.now() - Number(seen.last_seen)) / 1000)) : null;
+    }
     res.json(out);
   });
 
