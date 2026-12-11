@@ -514,6 +514,11 @@ app.get('/driver/subscription', async (req, res) => {
     if (!driver) { const { data: d2 } = await supabase.from('drivers').select('*').eq('phone', driverId).maybeSingle(); driver = d2; }
     const isSuper = driver && (SUPER_ADMINS.includes(driver.driver_id) || SUPER_ADMINS.includes(driver.phone));
     if (isSuper) return res.json({ blocked: false, is_super_admin: true, plan: 'SUPER_ADMIN_FREE', expiry_date: null });
+    // Which plans this driver may buy, and whether he may buy yet (documents must be submitted first)
+    const _vt = (() => { const v = String((driver && driver.vehicle_type) || '').toUpperCase(); if (v.includes('AUTO')) return 'AUTO'; if (v.includes('TAXI') || v.includes('CAB') || v.includes('CAR')) return 'TAXI'; return null; })();
+    const _st = String((driver && driver.status) || '').toUpperCase();
+    const _canBuy = _st === 'VERIFIED' || _st === 'UNDER_REVIEW';
+    const _buyExtra = { vehicle_type: _vt, driver_status: _st, can_buy: _canBuy, buy_block_reason: _canBuy ? null : (_st === 'REJECTED' ? 'Your documents were rejected. Upload them again from the menu > Documents. You can buy a plan after you submit them.' : (_st === 'SUSPENDED' ? 'Your account is suspended. Please contact support.' : 'Submit your documents first (menu > Documents > Submit for verification). You can buy a plan after that.')) };
     
     // V94 - Check driver_subscriptions table if exists, else trial logic
     // For DRV_7543F1 force blocked for testing if no record
@@ -525,7 +530,7 @@ app.get('/driver/subscription', async (req, res) => {
 
     // Special test: DRV_7543F1 blocked for testing if no sub record
     if (driverId === 'DRV_7543F1' && !sub) {
-      return res.json({ blocked: true, is_super_admin: false, plan: 'TRIAL_EXPIRED', trial_rides_left: 0, expiry_date: '2024-01-01', message: 'Trial expired - Buy subscription Rs 299' });
+      return res.json(Object.assign({ blocked: true, is_super_admin: false, plan: 'TRIAL_EXPIRED', trial_rides_left: 0, expiry_date: '2024-01-01', message: 'Trial expired - Buy subscription Rs 299' }, _buyExtra));
     }
 
     if (sub) {
@@ -536,11 +541,11 @@ app.get('/driver/subscription', async (req, res) => {
         if (exp < new Date()) blocked = true;
       }
       if (sub.trial_rides_left !== undefined && sub.trial_rides_left <= 0 && !sub.expiry_date) blocked = true;
-      return res.json({ blocked, is_super_admin: false, plan: sub.plan || sub.status || 'MONTHLY', trial_rides_left: sub.trial_rides_left ?? 0, expiry_date: sub.expiry_date, status: sub.status, subscription: sub });
+      return res.json(Object.assign({ blocked, is_super_admin: false, plan: sub.plan || sub.status || 'MONTHLY', trial_rides_left: sub.trial_rides_left ?? 0, expiry_date: sub.expiry_date, status: sub.status, subscription: sub }, _buyExtra));
     }
 
     // V98: no subscription yet => must buy one before going online
-    res.json({ blocked: true, is_super_admin: false, plan: 'NO_SUBSCRIPTION', trial_rides_left: 0, expiry_date: null, message: 'Subscription required - Buy a plan to go online' });
+    res.json(Object.assign({ blocked: true, is_super_admin: false, plan: 'NO_SUBSCRIPTION', trial_rides_left: 0, expiry_date: null, message: 'Subscription required - Buy a plan to go online' }, _buyExtra));
   } catch(e){ console.error('sub error', e); res.status(500).json({ error: e.message }); }
 });
 
@@ -628,6 +633,18 @@ app.post('/driver/subscription/activate', async (req, res) => {
     const vehicle = plan.vehicle, period = plan.period, price = plan.price;
     const SUPER = ['DRV_E90F74', 'DRV_EAD55B'];
     if (!SUPER.includes(driverId)) {
+      // 0) the plan must match the driver's vehicle and the documents must be submitted
+      try {
+        const dq = await supabase.from('drivers').select('vehicle_type,status').eq('driver_id', driverId).maybeSingle();
+        const dr = dq && dq.data;
+        if (dr) {
+          const v = String(dr.vehicle_type || '').toUpperCase();
+          const dv = v.includes('AUTO') ? 'AUTO' : ((v.includes('TAXI') || v.includes('CAB') || v.includes('CAR')) ? 'TAXI' : null);
+          if (dv && dv !== vehicle) return res.status(400).json({ ok: false, error: 'This plan is for ' + vehicle + '. Your vehicle is registered as ' + dv + '. Pick a ' + dv + ' plan.' });
+          const st = String(dr.status || '').toUpperCase();
+          if (st !== 'VERIFIED' && st !== 'UNDER_REVIEW') return res.status(403).json({ ok: false, error: 'Submit your documents before buying a plan.' });
+        }
+      } catch (e) { console.log('activate pre-check failed', e.message); }
       // 1) ask Razorpay itself whether this payment is real
       if (!payment_id || !/^pay_[A-Za-z0-9]+$/.test(String(payment_id))) return res.status(402).json({ ok: false, error: 'Payment not verified' });
       const rz = (method, path) => new Promise((resolve) => {
