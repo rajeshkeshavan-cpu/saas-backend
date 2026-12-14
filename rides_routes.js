@@ -254,7 +254,9 @@ module.exports = function mountRides(app, ctx) {
         if (d && d.lat && now - seen <= FRESH_MS) out.set(id, { driver_id: id, lat: Number(d.lat), lng: Number(d.lng), last_seen: seen, online: true });
       }
     } catch (e) {}
-    res.json(Array.from(out.values()));
+    const list = Array.from(out.values());
+    for (const d of list) { try { d.vehicle = await driverClass(d.driver_id); } catch (e) { d.vehicle = null; } } // AUTO / TAXI / null (unknown)
+    res.json(list);
   });
 
   // ---------------------------------------------------------------- sockets
