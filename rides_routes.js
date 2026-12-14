@@ -111,6 +111,14 @@ module.exports = function mountRides(app, ctx) {
   // While it is not "true" everything is broadcast to everybody, exactly as before, so old app versions keep working.
   const SOCK_ENFORCE = () => String(process.env.SOCKET_AUTH_ENFORCE || '').toLowerCase() === 'true';
   function emitRide(event, ride, alsoRoom = true) {
+    // new requests (and fare boosts on a still-open request) go only to drivers near the pickup
+    if ((event === 'ride:request' || (event === 'ride:updated' && ride.status === 'REQUESTED' && !ride.driver_id)) && dispatchOn()) {
+      emitToNearby(event, ride).catch((e) => { console.log('DISPATCH emit failed, sending to all:', e.message); emitRideAll(event, ride, alsoRoom); });
+      return;
+    }
+    emitRideAll(event, ride, alsoRoom);
+  }
+  function emitRideAll(event, ride, alsoRoom = true) {
     const pub = publicRide(ride);
     if (!SOCK_ENFORCE()) {
       io.emit(event, pub);
@@ -340,6 +348,99 @@ module.exports = function mountRides(app, ctx) {
     socket.on('ride:message', onMessage);
   });
 
+  // ---------------------------------------------------------------- nearby dispatch
+  // A new request goes only to ONLINE drivers whose last location is within DISPATCH_RADIUS_KM (default 3) of the pickup
+  // and whose vehicle matches (Auto request -> Auto drivers, Taxi request -> Taxi drivers). If nobody has taken it after
+  // DISPATCH_WIDEN_AFTER_S seconds (default 20) it widens to DISPATCH_WIDEN_KM (default 5). Distance is straight-line.
+  // Set DISPATCH_RADIUS_KM=0 on Render to switch this off (everyone sees every request, as before).
+  const envNum = (k, d) => { const v = process.env[k]; const n = v === undefined || v === '' ? NaN : Number(v); return Number.isFinite(n) ? n : d; };
+  const dispatchOn = () => envNum('DISPATCH_RADIUS_KM', 3) > 0;
+  const rad = (x) => (x * Math.PI) / 180;
+  function distKm(a, b) {
+    const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 6371 * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  function radiusNowKm(ride) {
+    const base = envNum('DISPATCH_RADIUS_KM', 3);
+    const wide = Math.max(base, envNum('DISPATCH_WIDEN_KM', 5));
+    const age = Date.now() - (Date.parse(ride.created_at) || Date.now());
+    return age >= envNum('DISPATCH_WIDEN_AFTER_S', 20) * 1000 ? wide : base;
+  }
+  const rideClass = (ride) => (String(ride.vehicle_type || '').toUpperCase().includes('AUTO') ? 'AUTO' : 'TAXI');
+  const driverClassCache = new Map(); // driver_id -> { cls, at }
+  async function driverClass(id) {
+    const hit = driverClassCache.get(id);
+    if (hit && Date.now() - hit.at < 5 * 60 * 1000) return hit.cls;
+    let cls = null; // unknown -> allowed (never hide rides because a lookup failed)
+    try {
+      if (supabase) {
+        const { data } = await supabase.from('drivers').select('vehicle_type').eq('driver_id', id).maybeSingle();
+        const v = String((data && data.vehicle_type) || '').toUpperCase();
+        if (v.includes('AUTO')) cls = 'AUTO';
+        else if (v.includes('TAXI') || v.includes('CAB') || v.includes('CAR')) cls = 'TAXI';
+        driverClassCache.set(id, { cls, at: Date.now() });
+      }
+    } catch (e) {}
+    return cls;
+  }
+  const freshDriver = (id) => { const d = global.onlineDrivers[id]; return d && Date.now() - Number(d.last_seen || 0) <= FRESH_MS ? d : null; };
+  // can this driver see this open request right now?
+  async function driverCanSee(driverId, ride) {
+    if (!dispatchOn()) return true;
+    const from = ride && ride.from;
+    if (!from || !validLatLng(Number(from.lat), Number(from.lng))) return true; // no pickup point: do not hide it
+    const d = freshDriver(driverId);
+    if (!d) return false; // not online / no recent location
+    const cls = await driverClass(driverId);
+    if (cls && cls !== rideClass(ride)) return false;
+    return distKm({ lat: Number(d.lat), lng: Number(d.lng) }, { lat: Number(from.lat), lng: Number(from.lng) }) <= radiusNowKm(ride);
+  }
+  const notified = new Map(); // ride_id -> Set of driver ids already sent the request
+  async function emitToNearby(event, ride) {
+    const pub = publicRide(ride);
+    const first = !notified.has(ride.ride_id);
+    if (event !== 'ride:request' || first) io.to(`ride_${ride.ride_id}`).emit(event, pub); // the rider (and assigned driver, if any); not again on the widening step
+    const shown = SOCK_ENFORCE() ? { ...pub, customer_phone: '', passenger_phone: '', passenger_name: null } : pub;
+    const seen = notified.get(ride.ride_id) || new Set();
+    notified.set(ride.ride_id, seen);
+    let sent = 0, online = 0;
+    for (const [key, set] of userSockets) {
+      if (!key.startsWith('driver:')) continue;
+      const id = key.slice(7);
+      if (freshDriver(id)) online++;
+      if (event === 'ride:request' && seen.has(id)) continue; // already told (widening step)
+      if (!(await driverCanSee(id, ride))) continue;
+      seen.add(id);
+      set.forEach((sk) => { try { sk.emit(event, shown); sent++; } catch (e) {} });
+    }
+    console.log(`DISPATCH ${ride.ride_id} ${event} radius=${radiusNowKm(ride)}km -> ${seen.size} driver(s) (${online} online)`);
+    if (notified.size > 500) notified.delete(notified.keys().next().value);
+    if (event === 'ride:request') {
+      // nobody took it within the widen time: offer it to the wider ring
+      const wideAfter = envNum('DISPATCH_WIDEN_AFTER_S', 20) * 1000;
+      if (envNum('DISPATCH_WIDEN_KM', 5) > envNum('DISPATCH_RADIUS_KM', 3) && !ride._widenScheduled) {
+        Object.defineProperty(ride, '_widenScheduled', { value: true, enumerable: false });
+        setTimeout(async () => {
+          try {
+            const r = await getRide(ride.ride_id);
+            if (r && r.status === 'REQUESTED' && !r.driver_id) await emitToNearby('ride:request', r);
+          } catch (e) {}
+        }, wideAfter + 400);
+      }
+    }
+  }
+  // at booking time: is anybody (of the right vehicle) online at all?
+  async function anyDriverOnline(vehicle) {
+    const cls = String(vehicle || '').toUpperCase().includes('AUTO') ? 'AUTO' : 'TAXI';
+    for (const id of Object.keys(global.onlineDrivers)) {
+      if (!freshDriver(id)) continue;
+      const c = await driverClass(id);
+      if (!c || c === cls) return true;
+    }
+    return false;
+  }
+
   // ---------------------------------------------------------------- ride request
   const normPoint = (p) => {
     if (!p) return null;
@@ -360,6 +461,13 @@ module.exports = function mountRides(app, ctx) {
       if (!from || !to) return res.status(400).json({ error: 'Pickup and drop are required' });
       const vehicle = String(b.vehicle_type || 'TAXI').toUpperCase();
       if (!VEHICLES.includes(vehicle)) return res.status(400).json({ error: 'Unknown vehicle type' });
+
+      // nobody online at all for this vehicle: say so now instead of making the rider wait 3 minutes
+      // (skipped for the first minute after a server restart, while drivers' locations are still coming back)
+      if (dispatchOn() && String(process.env.DISPATCH_REJECT_WHEN_NONE || 'true').toLowerCase() !== 'false' && process.uptime() > 60 && !(await anyDriverOnline(vehicle))) {
+        console.log(`DISPATCH no ${vehicle} driver online - request from ${cust.customer_id} refused`);
+        return res.status(409).json({ error: 'No drivers are online right now. Please try again in a few minutes.' });
+      }
 
       // double tap protection: same customer asked in the last 3 minutes and nobody has answered yet
       const mine = Array.from(rides.values()).find(
@@ -737,6 +845,11 @@ module.exports = function mountRides(app, ctx) {
       list.forEach(expireIfStale);
       if (ENFORCE() && who.role === 'customer') { list = list.filter((r) => r.customer_id === who.id); delete q.customer_phone; } // a rider sees only their own rides
       if (ENFORCE() && who.role === 'driver') list = list.filter((r) => r.driver_id === who.id || r.status === 'REQUESTED'); // a driver sees own rides + open requests
+      if (who.role === 'driver' && dispatchOn()) {
+        // open requests only for drivers near the pickup (own rides always stay visible)
+        const keep = await Promise.all(list.map(async (r) => (r.status !== 'REQUESTED' || r.driver_id === who.id || r.driver_id ? true : await driverCanSee(who.id, r))));
+        list = list.filter((r, i) => keep[i]);
+      }
       if (q.customer_phone) list = list.filter((r) => last10(r.customer_phone) === last10(q.customer_phone));
       if (q.driver_id) list = list.filter((r) => r.driver_id === String(q.driver_id));
       if (q.status) {
