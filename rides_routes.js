@@ -636,10 +636,11 @@ module.exports = function mountRides(app, ctx) {
     if (ride.status !== 'REQUESTED') return res.status(409).json({ error: 'A driver has already taken this ride' });
     const extra = Number((req.body || {}).extra);
     if (!BOOST_STEPS.includes(extra)) return res.status(400).json({ error: 'Choose one of the amounts shown' });
+    // the tapped amount REPLACES any earlier extra (tap 30 then 40 = Rs 40 extra, not 70)
     const already = Number(ride.extra_fare) || 0;
-    if (already + extra > BOOST_MAX) return res.status(400).json({ error: `You can add at most Rs ${BOOST_MAX} extra` });
-    ride.extra_fare = already + extra;
-    ride.fare = (Number(ride.fare) || 0) + extra;
+    if (extra > BOOST_MAX) return res.status(400).json({ error: `You can add at most Rs ${BOOST_MAX} extra` });
+    ride.extra_fare = extra;
+    ride.fare = (Number(ride.fare) || 0) - already + extra;
     ride.boosted_at = new Date().toISOString();
     await saveRide(ride);
     emitRide('ride:updated', ride);
