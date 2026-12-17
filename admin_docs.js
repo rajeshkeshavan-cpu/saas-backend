@@ -219,6 +219,29 @@ const PAGE = `<!DOCTYPE html>
   .row:first-of-type { border-top:0; }
   .row small { color:var(--mute); display:block; }
   .taxi { font-size:22px; line-height:1; filter:drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+  #supView { max-width:1200px; margin:0 auto; padding:14px 16px 40px; display:none; }
+  .supwrap { display:grid; grid-template-columns:minmax(260px,1fr) minmax(0,2fr); gap:14px; }
+  @media (max-width:820px) { .supwrap { grid-template-columns:1fr; } }
+  .sl { background:var(--card); border:1px solid var(--line); border-radius:14px; max-height:76vh; overflow:auto; }
+  .si { padding:11px 14px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .si:hover { background:#f7f9fc; } .si.sel { background:#e8eef9; }
+  .si b { font-size:14px; } .si small { display:block; color:var(--mute); margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .si .dot { display:inline-block; min-width:18px; padding:1px 6px; border-radius:999px; background:var(--bad); color:#fff; font-size:11px; font-weight:700; text-align:center; margin-left:6px; }
+  .rl { font-size:11px; font-weight:700; padding:2px 7px; border-radius:6px; margin-left:6px; }
+  .rl.customer { background:#e3f0ff; color:#0b57b0; } .rl.driver { background:#e6f6ea; color:#1b8a3b; }
+  .chatbox { background:var(--card); border:1px solid var(--line); border-radius:14px; display:flex; flex-direction:column; height:76vh; }
+  .ch { padding:12px 16px; border-bottom:1px solid var(--line); display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  .ch .who { flex:1 1 200px; }
+  .cm { flex:1; overflow:auto; padding:14px 16px; background:#f7f9fc; }
+  .b { max-width:78%; margin:6px 0; padding:8px 12px; border-radius:14px; font-size:14px; white-space:pre-wrap; word-break:break-word; }
+  .b.user { background:#fff; border:1px solid var(--line); margin-right:auto; border-bottom-left-radius:4px; }
+  .b.admin { background:var(--brand); color:#fff; margin-left:auto; border-bottom-right-radius:4px; }
+  .b small { display:block; opacity:.65; font-size:10px; margin-top:3px; }
+  .b .tp { display:inline-block; font-size:10px; font-weight:700; background:#fff3d6; color:#a86a00; border-radius:6px; padding:1px 6px; margin-bottom:3px; }
+  .cr { display:flex; gap:8px; padding:10px 12px; border-top:1px solid var(--line); }
+  .cr textarea { flex:1; resize:none; height:46px; padding:9px 12px; border-radius:10px; border:1px solid var(--line); font:inherit; }
+  .qrp { display:flex; gap:6px; flex-wrap:wrap; padding:8px 12px 0; }
+  .qrp button { font-size:12px; padding:5px 10px; background:#eef1f6; color:var(--ink); font-weight:500; }
 </style>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 </head>
@@ -228,6 +251,7 @@ const PAGE = `<!DOCTYPE html>
   <div class="secret">
     <button class="vb on" id="vbtnV" onclick="view('v')">Verification</button>
     <button class="vb" id="vbtnM" onclick="view('m')">🗺 Live map</button>
+    <button class="vb" id="vbtnS" onclick="view('s')">💬 Support <span id="supBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
     <input id="secret" type="password" placeholder="Admin secret">
     <button class="btn-y" onclick="saveSecret()">Load</button>
   </div>
@@ -247,6 +271,12 @@ const PAGE = `<!DOCTYPE html>
   <div class="mapwrap">
     <div id="map"></div>
     <div class="side"><div id="liveNote" style="color:var(--mute);font-size:13px">Loading…</div><div id="liveSide"></div></div>
+  </div>
+</section>
+<section id="supView">
+  <div class="supwrap">
+    <div class="sl" id="supList"><div class="empty">Loading...</div></div>
+    <div class="chatbox" id="supChat"><div class="empty" style="margin:auto">Pick a conversation on the left.</div></div>
   </div>
 </section>
 <div id="lb" onclick="this.style.display='none'"><img id="lbimg" alt=""></div>
@@ -352,7 +382,10 @@ var MAP = null, MARK = {}, LIVE = null, FIT = false;
 function view(v) {
   $('mainV').style.display = v === 'v' ? '' : 'none';
   $('mapView').style.display = v === 'm' ? 'block' : 'none';
-  $('vbtnV').classList.toggle('on', v === 'v'); $('vbtnM').classList.toggle('on', v === 'm');
+  $('supView').style.display = v === 's' ? 'block' : 'none';
+  $('vbtnV').classList.toggle('on', v === 'v'); $('vbtnM').classList.toggle('on', v === 'm'); $('vbtnS').classList.toggle('on', v === 's');
+  SUPVIEW = (v === 's');
+  if (v === 's') { supLoad(true); }
   if (v === 'm') { initMap(); refreshLive(); if (!LIVE) LIVE = setInterval(refreshLive, 5000); }
   else if (LIVE) { clearInterval(LIVE); LIVE = null; }
 }
@@ -407,8 +440,92 @@ async function clearStuck() {
   try { var r = await api('/admin/v2/rides/clear-stuck', { older_than_minutes: 120 }); toast(r.cancelled + ' stuck ride(s) cancelled'); refreshLive(); }
   catch (e) { toast(e.message); }
 }
+// ---------------- Support chat ----------------
+var SUPVIEW = false, SUPSEL = null, SUPLAST = 0, SUPT = [];
+var QUICK = ['Sorry about that, we are looking into it.', 'Could you share the ride time and pickup point?', 'We have refunded / will adjust this. Thank you for your patience.', 'This is resolved. Please tell us if you face it again.'];
+function supWhen(t) { try { return new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return ''; } }
+function supBeep() { try { var c = new (window.AudioContext || window.webkitAudioContext)(), o = c.createOscillator(), g = c.createGain(); o.connect(g); g.connect(c.destination); o.frequency.value = 880; g.gain.value = 0.08; o.start(); setTimeout(function () { o.stop(); c.close(); }, 180); } catch (e) {} }
+async function supLoad(force) {
+  if (!secret()) return;
+  try {
+    var r = await api('/admin/support/threads');
+    SUPT = r.threads || [];
+    var n = r.unread_total || 0, b = $('supBadge');
+    b.style.display = n ? 'inline-block' : 'none'; b.textContent = n;
+    document.title = (n ? '(' + n + ') ' : '') + 'UrbanRide Admin';
+    if (n > SUPLAST) supBeep();
+    SUPLAST = n;
+    if (SUPVIEW || force) supRenderList();
+    if (SUPVIEW && SUPSEL) supOpen(SUPSEL.role, SUPSEL.id, true);
+  } catch (e) { if (SUPVIEW) $('supList').innerHTML = '<div class="msg" style="margin:10px">' + esc(e.message) + '</div>'; }
+}
+function supRenderList() {
+  if (!SUPT.length) { $('supList').innerHTML = '<div class="empty">No support chats yet.</div>'; return; }
+  $('supList').innerHTML = SUPT.map(function (t) {
+    var sel = SUPSEL && SUPSEL.role === t.role && SUPSEL.id === t.user_id;
+    return '<div class="si' + (sel ? ' sel' : '') + '" data-role="' + esc(t.role) + '" data-id="' + esc(t.user_id) + '">' +
+      '<b>' + esc(t.user_name || t.user_id) + '</b><span class="rl ' + esc(t.role) + '">' + esc(t.role) + '</span>' +
+      (Number(t.unread_admin) ? '<span class="dot">' + Number(t.unread_admin) + '</span>' : '') +
+      (t.status === 'CLOSED' ? ' <span class="pill MISSING">closed</span>' : '') +
+      '<small>' + esc((t.last_sender === 'admin' ? 'You: ' : '') + (t.last_text || '')) + '</small><small>' + esc(supWhen(t.last_at)) + '</small></div>';
+  }).join('');
+}
+async function supOpen(role, id, quiet) {
+  SUPSEL = { role: role, id: id };
+  try {
+    var r = await api('/admin/support/thread/' + encodeURIComponent(role) + '/' + encodeURIComponent(id));
+    var t = r.thread || {}, box = $('supChat');
+    var old = $('cm'), atEnd = !old || (old.scrollHeight - old.scrollTop - old.clientHeight < 60);
+    var draft = $('crText') ? $('crText').value : '';
+    var same = box.getAttribute('data-k') === role + '|' + id;
+    var msgs = (r.messages || []).map(function (m) {
+      return '<div class="b ' + (m.sender === 'admin' ? 'admin' : 'user') + '">' + (m.topic ? '<span class="tp">' + esc(m.topic) + '</span><br>' : '') + esc(m.text) +
+        '<small>' + esc(supWhen(m.created_at)) + (m.ride_id ? ' · ride ' + esc(String(m.ride_id).slice(-8)) : '') + '</small></div>';
+    }).join('') || '<div class="empty">No messages.</div>';
+    if (quiet && same && old) {
+      // background refresh: only swap the messages, so typing in the reply box is never interrupted
+      var cm0 = $('cm'); cm0.innerHTML = msgs; if (atEnd) cm0.scrollTop = cm0.scrollHeight;
+      var cb = $('crClose'); if (cb) cb.textContent = t.status === 'CLOSED' ? 'Closed' : 'Mark resolved';
+      var row0 = SUPT.filter(function (x) { return x.role === role && x.user_id === id; })[0];
+      if (row0 && Number(row0.unread_admin)) { row0.unread_admin = 0; supRenderList(); }
+      return;
+    }
+    box.setAttribute('data-k', role + '|' + id);
+    box.innerHTML = '<div class="ch"><div class="who"><b>' + esc(t.user_name || id) + '</b><span class="rl ' + esc(role) + '">' + esc(role) + '</span>' +
+      '<div style="color:var(--mute);font-size:13px">' + esc(t.user_phone || '') + ' · ' + esc(id) + (t.status === 'CLOSED' ? ' · closed' : '') + '</div></div>' +
+      '<button class="btn-ghost" id="crClose">' + (t.status === 'CLOSED' ? 'Closed' : 'Mark resolved') + '</button></div>' +
+      '<div class="cm" id="cm">' + msgs + '</div>' +
+      '<div class="qrp">' + QUICK.map(function (q, i) { return '<button data-q="' + i + '">' + esc(q.length > 38 ? q.slice(0, 36) + '...' : q) + '</button>'; }).join('') + '</div>' +
+      '<div class="cr"><textarea id="crText" placeholder="Type a reply (Ctrl+Enter to send)"></textarea><button class="btn-y" id="crSend">Send</button></div>';
+    $('crText').value = draft;
+    var cm = $('cm'); if (!quiet || atEnd) cm.scrollTop = cm.scrollHeight;
+    var row = SUPT.filter(function (x) { return x.role === role && x.user_id === id; })[0];
+    if (row && Number(row.unread_admin)) { row.unread_admin = 0; supRenderList(); }
+    if (!quiet) $('crText').focus();
+  } catch (e) { if (!quiet) toast(e.message); }
+}
+async function supSend() {
+  var ta = $('crText'), text = ta.value.trim();
+  if (!text || !SUPSEL) return;
+  $('crSend').disabled = true;
+  try { await api('/admin/support/thread/' + encodeURIComponent(SUPSEL.role) + '/' + encodeURIComponent(SUPSEL.id) + '/reply', { text: text }); ta.value = ''; await supOpen(SUPSEL.role, SUPSEL.id); supLoad(); }
+  catch (e) { toast(e.message); var b = $('crSend'); if (b) b.disabled = false; }
+}
+document.addEventListener('click', function (ev) {
+  var el = ev.target.closest ? ev.target.closest('.si,[data-q],#crSend,#crClose') : null;
+  if (!el) return;
+  if (el.classList.contains('si')) supOpen(el.dataset.role, el.dataset.id);
+  else if (el.dataset.q != null) { var ta = $('crText'); ta.value = QUICK[Number(el.dataset.q)]; ta.focus(); }
+  else if (el.id === 'crSend') supSend();
+  else if (el.id === 'crClose' && SUPSEL) {
+    api('/admin/support/thread/' + encodeURIComponent(SUPSEL.role) + '/' + encodeURIComponent(SUPSEL.id) + '/close', {}).then(function () { toast('Marked resolved'); supLoad(true); supOpen(SUPSEL.role, SUPSEL.id, true); }).catch(function (e) { toast(e.message); });
+  }
+});
+document.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && ev.target && ev.target.id === 'crText') supSend(); });
+setInterval(function () { if (secret() && !document.hidden) supLoad(); }, 6000);
 $('secret').value = secret();
 load();
+supLoad();
 </script>
 </body>
 </html>`;
