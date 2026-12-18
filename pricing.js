@@ -31,7 +31,7 @@ const DEFAULTS = {
     peak_windows: [], // disabled for Karnataka - govt rate is fixed
     rain: { enabled: false, threshold_mm: 0.3, increment: 0 },
     demand: {
-      enabled: true, // demand can give DISCOUNT when low demand, not surge
+      enabled: false, // OFF by default: a discount below the govt fare cuts driver earnings; turn on from admin only if you want it
       radius_km: 3,
       window_minutes: 10,
       tiers: [
@@ -84,7 +84,7 @@ function sanitize(inp) {
     enabled: dm.enabled === undefined ? ds.demand.enabled : dm.enabled === true,
     radius_km: num(dm.radius_km, ds.demand.radius_km, 0.5, 20),
     window_minutes: num(dm.window_minutes, ds.demand.window_minutes, 1, 60),
-    tiers: Array.isArray(dm.tiers) ? dm.tiers.slice(0, 6).map((t) => ({ ratio: num(t.ratio, 0.1, 1, 20), increment: num(t.increment, -0.5, 0, 0) })) : ds.demand.tiers, // only discounts
+    tiers: Array.isArray(dm.tiers) ? dm.tiers.slice(0, 6).map((t) => ({ ratio: num(t.ratio, 0.5, 0.05, 20), increment: num(t.increment, -0.1, -0.3, 0) })) : ds.demand.tiers, // only discounts (max 30% off)
   };
   const mn = s.manual || {};
   out.surge.manual = {
@@ -275,8 +275,9 @@ function limited(id) {
 function adminOk(req) {
   const pw = process.env.ADMIN_PASSWORD || '';
   const key = String(req.headers['x-admin-key'] || '');
-  if (!pw || key.length !== pw.length) return false;
-  return crypto.timingSafeEqual(Buffer.from(key), Buffer.from(pw));
+  const kb = Buffer.from(key), pb = Buffer.from(pw);
+  if (!pw || kb.length !== pb.length) return false;
+  return crypto.timingSafeEqual(kb, pb);
 }
 
 function mount(app, ctx) {
