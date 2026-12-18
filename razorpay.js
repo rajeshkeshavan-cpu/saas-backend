@@ -120,126 +120,42 @@ function mount(app, ctx) {
       const secret = process.env.RAZORPAY_KEY_SECRET || '';
       const generated = crypto.createHmac('sha256', secret).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
       if (generated !== razorpay_signature) return res.status(400).json({ error: 'Invalid signature' });
-      if (supabase && driver_id) {
-        const wallet = await ensureWallet(driver_id);
-        const newBalance = Number(wallet.balance || 0) + Number(amount || 0);
-        const newEarnings = Number(wallet.total_earnings || 0) + Number(amount || 0);
+      // Never trust the amount or driver sent by the app: read them from the order Razorpay holds, and credit each payment once.
+      const rz = getRazor();
+      let paid = 0, drv = null;
+      try {
+        const od = await rz.orders.fetch(razorpay_order_id);
+        paid = Number(od.amount || 0) / 100;
+        drv = (od.notes && od.notes.driver_id) || null;
+      } catch (e) { return res.status(502).json({ error: 'Could not confirm the order with Razorpay' }); }
+      if (supabase && drv && paid > 0) {
+        const dup = await supabase.from('wallet_transactions').select('id').eq('driver_id', drv).ilike('description', '%' + razorpay_payment_id + '%').limit(1);
+        if (dup.data && dup.data.length) return res.json({ success: true, verified: true, ride_id, driver_id: drv, amount: paid, already_recorded: true });
+        const wallet = await ensureWallet(drv);
+        const newBalance = Number(wallet.balance || 0) + paid;
+        const newEarnings = Number(wallet.total_earnings || 0) + paid;
         const newRides = Number(wallet.total_rides || 0) + 1;
-        await supabase.from('driver_wallets').update({ balance: newBalance, total_earnings: newEarnings, total_rides: newRides, updated_at: nowIso() }).eq('driver_id', driver_id);
-        await addTxn(driver_id, ride_id, 'EARNING', Number(amount), newBalance, `Ride ${ride_id} ₹${amount} via Razorpay UPI`);
+        await supabase.from('driver_wallets').update({ balance: newBalance, total_earnings: newEarnings, total_rides: newRides, updated_at: nowIso() }).eq('driver_id', drv);
+        await addTxn(drv, ride_id, 'EARNING', paid, newBalance, `Ride ${ride_id} ₹${paid} via Razorpay UPI (${razorpay_payment_id})`);
         try { await supabase.from('rides').update({ payment_status: 'PAID', payment_id: razorpay_payment_id, paid_at: nowIso() }).eq('ride_id', ride_id); } catch(_){}
       }
-      res.json({ success: true, verified: true, ride_id, driver_id, amount });
+      res.json({ success: true, verified: true, ride_id, driver_id: drv, amount: paid });
     } catch (e) {
       console.log('Verify error', e.message);
       res.status(500).json({ error: e.message });
     }
   });
 
-  // --- NEW: Driver subscription order - for V24 driver app (simple amount) ---
-  app.post('/driver/subscription/order', async (req, res) => {
-    const rz = getRazor();
-    if (!rz) return res.status(500).json({ error: 'Razorpay not configured' });
-    try {
-      const { plan_id, amount, driver_id } = req.body;
-      let amt = amount;
-      let plan = null;
-      if (plan_id) plan = PLANS[plan_id];
-      if (!amt && plan) amt = plan.price;
-      if (!amt) amt = 25;
-      const amtPaise = Math.round(Number(amt) * 100);
-      if (amtPaise < 100) return res.status(400).json({ error: 'Invalid amount min 1 INR' });
-      
-      const receipt = `sub_${Date.now()}`.substring(0,40);
-      console.log(`Creating sub order plan=${plan_id} amount=${amt} paise=${amtPaise}`);
-      
-      const order = await rz.orders.create({
-        amount: amtPaise,
-        currency: 'INR',
-        receipt,
-        notes: { plan_id: plan_id||'AUTO_DAILY', type: 'driver_subscription', driver_id: driver_id||'' }
-      });
-      res.json({ success: true, order_id: order.id, id: order.id, amount: amt, amount_paise: amtPaise, key_id: process.env.RAZORPAY_KEY_ID, plan });
-    } catch (e) {
-      const msg = e.error?.description || e.message;
-      console.log('❌ Sub order ERROR:', e.statusCode, msg, JSON.stringify(e.error||{}).substring(0,300));
-      res.status(500).json({ error: msg, code: e.statusCode, details: e.error });
-    }
-  });
+  // SWITCHED OFF: the driver app buys plans through /razorpay/create-order + /driver/subscription/activate (index.js),
+  // which checks the real payment, the plan price and one-use-per-payment. The routes that used to be here let a
+  // Rs 1 payment be claimed as any plan, and the plan never expired, so they now just answer 410.
+  const gone = (req, res) => res.status(410).json({ error: 'This payment route is no longer available. Please update the app.' });
+  app.post('/driver/subscription/order', gone);
+  app.post('/driver/subscription/razorpay/order', gone);
+  app.post('/driver/subscription/razorpay/verify', gone);
+  app.post('/driver/wallet/recharge/order', gone);
 
-  // --- Driver: Subscription Razorpay order (with auth) ---
-  app.post('/driver/subscription/razorpay/order', async (req, res) => {
-    const rz = getRazor(); if (!rz) return res.status(500).json({ error: 'Razorpay not configured' });
-    const driver = await driverFromReq(req); if (!driver) return res.status(401).json({ error: 'Login required' });
-    try {
-      const { plan_id } = req.body;
-      const plan = PLANS[plan_id];
-      if (!plan) return res.status(400).json({ error: 'Invalid plan_id', valid: Object.keys(PLANS) });
-      const receipt = `sub_${Date.now()}`.substring(0,40);
-      const order = await rz.orders.create({
-        amount: Math.round(plan.price * 100),
-        currency: 'INR',
-        receipt,
-        notes: { driver_id: driver.driver_id, plan_id, plan_name: plan.name, type: 'SUBSCRIPTION' }
-      });
-      console.log(`💳 Sub order driver ${driver.driver_id} plan ${plan_id} ₹${plan.price} order ${order.id}`);
-      res.json({ success: true, order_id: order.id, id: order.id, plan, key_id: process.env.RAZORPAY_KEY_ID });
-    } catch(e){ 
-      const msg = e.error?.description || e.message;
-      console.log('Sub order auth ERROR', msg);
-      res.status(500).json({ error: msg }); 
-    }
-  });
-
-  app.post('/driver/subscription/razorpay/verify', async (req, res) => {
-    const driver = await driverFromReq(req); if (!driver) return res.status(401).json({ error: 'Login required' });
-    try {
-      const { razorpay_order_id, razorpay_payment_id, razorpay_signature, plan_id } = req.body;
-      const plan = PLANS[plan_id]; if (!plan) return res.status(400).json({ error: 'Invalid plan' });
-      const secret = process.env.RAZORPAY_KEY_SECRET || '';
-      const gen = crypto.createHmac('sha256', secret).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
-      if (gen !== razorpay_signature) return res.status(400).json({ error: 'Invalid signature' });
-      const expires = plan.days > 0 ? addDays(new Date(), plan.days) : null;
-      const driver_id = driver.driver_id || driver.id;
-      await supabase.from('driver_wallets').update({
-        current_plan: plan_id,
-        plan_expires_at: expires ? expires.toISOString() : null,
-        subscription_status: 'ACTIVE',
-        subscription_due: 0,
-        updated_at: nowIso()
-      }).eq('driver_id', driver_id);
-      await supabase.from('driver_subscriptions').insert({
-        id: crypto.randomUUID(),
-        driver_id,
-        plan_id: plan.id,
-        plan_name: plan.name,
-        amount: plan.price,
-        start_date: nowIso(),
-        end_date: expires ? expires.toISOString() : null,
-        status: 'ACTIVE',
-        payment_id: razorpay_payment_id,
-        payment_method: 'RAZORPAY',
-        created_at: nowIso()
-      });
-      const wallet = await getWallet(driver_id);
-      await addTxn(driver_id, null, 'SUBSCRIPTION_CHARGE', -plan.price, wallet ? wallet.balance : 0, `Subscription ${plan.name} ₹${plan.price} via Razorpay`);
-      res.json({ success: true, plan, expires_at: expires, payment_id: razorpay_payment_id });
-    } catch(e){ console.log('Sub verify error', e.message); res.status(500).json({ error: e.message }); }
-  });
-
-  // Wallet recharge
-  app.post('/driver/wallet/recharge/order', async (req, res) => {
-    const rz = getRazor(); if (!rz) return res.status(500).json({ error: 'Razorpay not configured' });
-    const driver = await driverFromReq(req); if (!driver) return res.status(401).json({ error: 'Login required' });
-    try {
-      const { amount } = req.body;
-      if (!amount || Number(amount) < 1) return res.status(400).json({ error: 'Min ₹1' });
-      const order = await rz.orders.create({ amount: Math.round(Number(amount)*100), currency: 'INR', receipt: `wallet_${Date.now()}`, notes: { driver_id: driver.driver_id, type: 'WALLET_TOPUP' } });
-      res.json({ success: true, order_id: order.id, id: order.id, amount, key_id: process.env.RAZORPAY_KEY_ID });
-    } catch(e){ res.status(500).json({ error: e.message }); }
-  });
-
-  console.log('💳 Razorpay FINAL CLEAN mounted - 6 Plans + LIVE debug + /driver/subscription/order');
+  console.log('💳 razorpay.js mounted - rider pay routes; legacy driver subscription routes are switched off');
 }
 
 module.exports = mount;
