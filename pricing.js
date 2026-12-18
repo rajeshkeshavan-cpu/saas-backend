@@ -19,10 +19,10 @@ const VEHICLES = ['AUTO', 'TAXI', 'TAXI_10_15L', 'TAXI_ABOVE_15L'];
 // Source: Transport Dept notification + RTA Bengaluru
 const DEFAULTS = {
   rates: {
-    AUTO: { base_fare: 36, included_km: 2, per_km: 18, per_min: 0, min_fare: 36, gst_rate: 0, govt_note: "RTA July 2025: 36/2km+18/km" },
-    TAXI: { base_fare: 100, included_km: 4, per_km: 24, per_min: 0, min_fare: 100, gst_rate: 0, govt_note: "Govt Feb 2024: <=10L 100/4km+24/km" },
-    TAXI_10_15L: { base_fare: 115, included_km: 4, per_km: 28, per_min: 0, min_fare: 115, gst_rate: 0, govt_note: "Govt Feb 2024: 10-15L 115/4km+28/km" },
-    TAXI_ABOVE_15L: { base_fare: 130, included_km: 4, per_km: 32, per_min: 0, min_fare: 130, gst_rate: 0, govt_note: "Govt Feb 2024: >15L 130/4km+32/km" },
+    AUTO: { base_fare: 36, included_km: 2, per_km: 18, per_min: 0, min_fare: 36, gst_rate: 0.05, govt_note: "RTA July 2025: 36/2km+18/km" },
+    TAXI: { base_fare: 100, included_km: 4, per_km: 24, per_min: 0, min_fare: 100, gst_rate: 0.05, govt_note: "Govt Feb 2024: <=10L 100/4km+24/km" },
+    TAXI_10_15L: { base_fare: 115, included_km: 4, per_km: 28, per_min: 0, min_fare: 115, gst_rate: 0.05, govt_note: "Govt Feb 2024: 10-15L 115/4km+28/km" },
+    TAXI_ABOVE_15L: { base_fare: 130, included_km: 4, per_km: 32, per_min: 0, min_fare: 130, gst_rate: 0.05, govt_note: "Govt Feb 2024: >15L 130/4km+32/km" },
   },
   rounding_rupees: 1,
   surge: {
@@ -206,7 +206,16 @@ async function computeSurge(pickup, cfg, ctx) {
   };
 }
 
-function priceFor(vt, route, surge, cfg) {
+// Govt-notified night charges (fixed, not editable from admin):
+// AUTO: +50% from 10 PM to 5 AM (Bengaluru RTA order of 14 Jul 2025)
+// TAXI classes: +10% from 12 AM to 6 AM (Karnataka notification of 3 Feb 2024)
+function nightPct(vt, when) {
+  const m = istNow(when || new Date()).minutes;
+  if (vt === 'AUTO') return (m >= 22 * 60 || m < 5 * 60) ? 0.5 : 0;
+  return m < 6 * 60 ? 0.1 : 0;
+}
+
+function priceFor(vt, route, surge, cfg, when) {
   const r = cfg.rates[vt] || cfg.rates['TAXI'];
   const extraKm = Math.max(0, route.km - r.included_km);
   const distance_charge = round2(extraKm * r.per_km);
@@ -215,8 +224,10 @@ function priceFor(vt, route, surge, cfg) {
   let subtotal = round2(r.base_fare + distance_charge + time_charge);
   const minApplied = subtotal < r.min_fare;
   if (minApplied) subtotal = r.min_fare;
+  const night_pct = nightPct(vt, when);
+  const night_charge = round2(subtotal * night_pct);
   const surge_amount = round2(subtotal * (surge.multiplier - 1)); // negative = discount
-  const pre_tax = round2(subtotal + surge_amount);
+  const pre_tax = round2(subtotal + night_charge + surge_amount);
   const gst = round2(pre_tax * r.gst_rate);
   const exact = pre_tax + gst;
   const step = cfg.rounding_rupees;
@@ -229,6 +240,7 @@ function priceFor(vt, route, surge, cfg) {
   if (distance_charge > 0) lines.push({ label: `Distance (${extraKm.toFixed(1)} km beyond first ${r.included_km} km @ ₹${r.per_km}/km)`, amount: distance_charge });
   if (time_charge > 0) lines.push({ label: `Time (${route.minutes} min)`, amount: time_charge });
   if (minApplied) lines.push({ label: 'Minimum fare adjustment', amount: round2(r.min_fare - (r.base_fare + distance_charge + time_charge)) });
+  if (night_charge > 0) lines.push({ label: `Night charge (${Math.round(night_pct * 100)}%, govt notified)`, amount: night_charge });
   if (surge_amount !== 0) {
     const why = surge.reasons.map((x) => x.label).join(', ');
     lines.push({ label: `${surge_amount > 0 ? 'Surge' : 'Discount'} (${surge.multiplier}x${why ? ': ' + why : ''}) - Karnataka allows discount only`, amount: surge_amount });
@@ -249,6 +261,8 @@ function priceFor(vt, route, surge, cfg) {
       waiting_charge,
       minimum_fare_adjustment: minApplied ? round2(r.min_fare - (r.base_fare + distance_charge + time_charge)) : 0, 
       subtotal, 
+      night_pct,
+      night_charge,
       surge_multiplier: surge.multiplier, 
       surge_amount, 
       discount: surge_amount < 0 ? Math.abs(surge_amount) : 0,
@@ -320,7 +334,7 @@ function mount(app, ctx) {
         surge,
         quotes,
         govt_compliant: true,
-        note: "Karnataka Govt Rates: Auto 36/2km+18/km, Taxi 100/4km+24/km <=10L, 115+28 10-15L, 130+32 >15L. Surge prohibited."
+        note: "Karnataka Govt Rates: Auto 36/2km+18/km, Taxi 100/4km+24/km <=10L, 115+28 10-15L, 130+32 >15L. Surge prohibited. Night: auto +50% 10pm-5am, taxi +10% 12am-6am."
       });
     } catch (e) {
       console.log('quote error', e.message);
@@ -349,7 +363,7 @@ function mount(app, ctx) {
 
   app.get('/fare/config', async (req, res) => {
     const cfg = await getConfig();
-    res.json({ config: cfg, govt_rates: cfg.rates, hard_max_surge: HARD_MAX_SURGE, note: "Karnataka compliant - surge capped at 1.0" });
+    res.json({ config: cfg, govt_rates: cfg.rates, night: { AUTO: { pct: 0.5, from: "10 PM", to: "5 AM" }, TAXI: { pct: 0.1, from: "12 AM", to: "6 AM" } }, hard_max_surge: HARD_MAX_SURGE, note: "Karnataka compliant - surge capped at 1.0" });
   });
 
   const adminGuard = (req, res, next) => (!supabase ? res.status(503).json({ error: 'Storage not configured' }) : adminOk(req) ? next() : res.status(401).json({ error: 'Wrong admin password' }));
@@ -381,6 +395,6 @@ mount.takeQuote = async (redis, quote_id, customer_id) => {
     return null;
   }
 };
-mount._test = { sanitize, priceFor, computeSurge, istNow, DEFAULTS };
+mount._test = { sanitize, priceFor, computeSurge, istNow, nightPct, DEFAULTS };
 
 module.exports = mount;
