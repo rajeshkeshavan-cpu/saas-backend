@@ -1787,6 +1787,8 @@ let pricingMod = null;
 try { pricingMod = require('./pricing'); pricingMod(app, { redis, customerAcc, rides: () => Array.from(rides.values()) }); console.log('✅ pricing.js mounted'); } catch(e) { console.log('pricing.js not mounted:', e.message); }
 try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
 
+try { require('./maps')(app, { customerAcc, jwt, JWT_SECRET }); } catch(e) { console.log('maps.js not mounted:', e.message); }
+
 try { require('./admin_docs')(app, { supabase, getDriverIdFromToken }); } catch(e) { console.log('admin_docs not mounted:', e.message); }
 try { require('./pin_reset')(app, { supabase, bcrypt, crypto }); } catch(e) { console.log('pin_reset not mounted:', e.message); }
 try { require('./account_delete')(app, { supabase, jwt, JWT_SECRET, crypto }); } catch(e) { console.log('account_delete not mounted:', e.message); }
