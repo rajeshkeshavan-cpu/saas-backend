@@ -437,7 +437,14 @@ async function refreshLive() {
   try {
     var info = {}; DRIVERS.forEach(function (d) { info[d.driver_id] = d; });
     var dr = await (await fetch('/drivers', { cache: 'no-store' })).json();
-    var rr = await (await fetch('/rides?status=REQUESTED,ACCEPTED,ARRIVED,STARTED&limit=100', { cache: 'no-store', headers: { 'x-admin-secret': secret() } })).json();
+    // active rides need the admin secret; without it the server refuses (and logs RIDE-AUTH BLOCKED), so do not even ask
+    var rr = [], ridesErr = '';
+    if (!secret()) ridesErr = 'Type the admin secret at the top and press Load to see active rides.';
+    else {
+      var rres = await fetch('/rides?status=REQUESTED,ACCEPTED,ARRIVED,STARTED&limit=100', { cache: 'no-store', headers: { 'x-admin-secret': secret() } });
+      if (rres.status === 401 || rres.status === 403) ridesErr = 'Wrong admin secret - active rides hidden. Type the secret again and press Load.';
+      else { try { rr = await rres.json(); } catch (e) { rr = []; } }
+    }
     dr = Array.isArray(dr) ? dr : []; rr = Array.isArray(rr) ? rr : [];
     var seen = {}, pts = [];
     dr.forEach(function (d) {
@@ -459,6 +466,7 @@ async function refreshLive() {
       return '<div class="row"><b>' + esc(i.name || d.driver_id) + '</b> <span class="pill ' + esc(String(i.status || '').toUpperCase()) + '">' + esc(i.vehicle_type || '') + '</span><small>' + esc(i.vehicle_number || '') + ' · seen ' + ago + 's ago</small></div>';
     }).join('') : '<div class="row" style="color:var(--mute)">No drivers online</div>';
     h += '<h3>Active rides</h3>';
+    if (ridesErr) h += '<div class="row" style="color:var(--bad)">' + esc(ridesErr) + '</div>';
     if (rr.length) h += '<button class="btn-bad" style="padding:6px 12px;font-size:12px;margin-bottom:6px" onclick="clearStuck()">Clear stuck rides (older than 2 hours)</button>';
     h += rr.length ? rr.map(function (r) {
       var dn = r.driver_id ? ((info[r.driver_id] || {}).name || r.driver_id) : 'not assigned';
@@ -587,7 +595,12 @@ function pinTd(tr, text) { var c = document.createElement('td'); c.textContent =
 async function pinLoad() {
   if (!secret()) { if (PINVIEW) $('pinNote').innerHTML = '<div class="msg">Type the admin secret above and press Load.</div>'; return; }
   try {
-    var j = await api('/admin/pin-resets'), items = j.items || [];
+    var j = await api('/admin/pin-resets'), now = Date.now();
+    // a temporary PIN past its 24 hours shows as EXPIRED; REPLACED rows (an older PIN for the same person) are hidden
+    var items = (j.items || []).map(function (r) {
+      if (r.status === 'ISSUED' && r.expires_at && new Date(r.expires_at).getTime() <= now) r.status = 'EXPIRED';
+      return r;
+    }).filter(function (r) { return r.status !== 'REPLACED'; });
     var n = items.filter(function (r) { return r.status === 'REQUESTED'; }).length, b = $('pinBadge');
     b.style.display = n ? 'inline-block' : 'none'; b.textContent = n;
     if (!PINVIEW) return;
