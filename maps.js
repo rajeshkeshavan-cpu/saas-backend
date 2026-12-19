@@ -59,6 +59,17 @@ module.exports = function mountMaps(app, { customerAcc, jwt, JWT_SECRET } = {}) 
   }
 
   const num = (v) => (v === undefined || v === null || v === '' ? NaN : Number(v));
+
+  // Search results only inside the service area. Default: a box around Karnataka with a little margin
+  // (so Hosur and other border towns still show). Change on Render with MAPS_BOUNDS=south,west,north,east
+  // e.g. Bangalore only: MAPS_BOUNDS=12.7,77.3,13.3,77.9   Turn off: MAPS_BOUNDS=off
+  function serviceBox() {
+    const raw = String(process.env.MAPS_BOUNDS || '11.5,74.0,18.5,78.6').trim();
+    if (raw.toLowerCase() === 'off') return null;
+    const b = raw.split(',').map(Number);
+    return b.length === 4 && b.every(Number.isFinite) ? { s: b[0], w: b[1], n: b[2], e: b[3] } : null;
+  }
+  const inBox = (la, ln, b) => !b || (la >= b.s && la <= b.n && ln >= b.w && ln <= b.e);
   const okLatLng = (la, ln) => Number.isFinite(la) && Number.isFinite(ln) && Math.abs(la) <= 90 && Math.abs(ln) <= 180;
 
   // Google-style encoded polyline -> [[lat, lng], ...]
@@ -112,7 +123,12 @@ module.exports = function mountMaps(app, { customerAcc, jwt, JWT_SECRET } = {}) 
           place_id: p.place_id || null,
           distance_m: Number.isFinite(num(p.distance_meters)) ? num(p.distance_meters) : null,
         };
-      }).filter(Boolean).slice(0, 8);
+      }).filter(Boolean);
+      // keep only places inside the service area (Ola's own order is kept: it already ranks by match and nearness)
+      const box = serviceBox();
+      const kept = results.filter((r) => inBox(r.lat, r.lng, box));
+      results.length = 0;
+      results.push(...kept.slice(0, 8));
       const out = { ok: true, source: 'ola', results };
       remember(ck, out);
       res.json(out);
