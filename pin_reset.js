@@ -2,7 +2,7 @@
 // Mounted from index.js:  require('./pin_reset')(app, { supabase, bcrypt, crypto });
 //
 // Flow
-//   1. App:    POST /pin-reset/request   {role, phone}      -> a request shows up on /admin-pin
+//   1. App:    POST /pin-reset/request   {role, phone}      -> a request shows up in the PIN reset tab of /admin-v95
 //   2. Admin:  checks the person (call / WhatsApp), presses Issue -> gets a one-time 4 digit temporary PIN
 //   3. App:    POST /pin-reset/complete  {role, phone, temp_pin, new_pin}  -> the PIN is changed
 //      (the app then logs in with the new PIN by itself)
@@ -163,103 +163,8 @@ module.exports = function mountPinReset(app, { supabase, bcrypt, crypto }) {
   });
 
   // ------------------------------------------------------------------ admin page
-  app.get('/admin-pin', (req, res) => {
-    res.setHeader('Cache-Control', 'no-store');
-    res.send(PAGE);
-  });
+  // The PIN reset screen now lives as a tab inside /admin-v95. Old links still work.
+  app.get('/admin-pin', (req, res) => res.redirect('/admin-v95#pin'));
 
   console.log('✅ pin_reset routes mounted');
 };
-
-const PAGE = `<!DOCTYPE html>
-<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Urban Ride - PIN resets</title>
-<style>
- body{font-family:system-ui,Arial,sans-serif;background:#f4f5f7;margin:0;color:#111}
- header{background:#030712;color:#ffc629;padding:14px 20px;font-size:20px;font-weight:700}
- main{max-width:900px;margin:18px auto;padding:0 14px}
- .card{background:#fff;border:1px solid #e3e5e8;border-radius:10px;padding:14px;margin-bottom:14px}
- input,select{padding:8px;border:1px solid #ccc;border-radius:6px;font-size:15px}
- button{padding:8px 14px;border:0;border-radius:6px;background:#030712;color:#fff;font-size:14px;cursor:pointer}
- button.alt{background:#fff;color:#b00020;border:1px solid #b00020}
- table{width:100%;border-collapse:collapse}
- td,th{padding:8px 6px;border-bottom:1px solid #eee;text-align:left;font-size:14px;vertical-align:middle}
- .tag{display:inline-block;padding:2px 8px;border-radius:10px;font-size:12px;background:#eee}
- .REQUESTED{background:#fff3cd}.ISSUED{background:#d1ecf1}.USED{background:#d4edda}.LOCKED,.REJECTED,.EXPIRED{background:#f8d7da}
- #big{display:none;background:#fff8e1;border:2px solid #ffc629;border-radius:10px;padding:16px;margin-bottom:14px}
- #big .pin{font-size:44px;font-weight:800;letter-spacing:10px}
- .muted{color:#666;font-size:13px}
-</style></head><body>
-<header>Urban Ride · PIN resets</header>
-<main>
- <div class="card">
-  <b>Admin secret</b> <input type="password" id="sec" placeholder="ADMIN_SECRET" style="width:240px">
-  <button onclick="save()">Open</button> <span id="msg" class="muted"></span>
- </div>
- <div id="big"><div id="bigtxt"></div><div class="pin" id="bigpin"></div>
-  <p><a id="wa" target="_blank" rel="noopener" style="display:inline-block;padding:10px 18px;background:#25d366;color:#fff;border-radius:6px;text-decoration:none;font-weight:700">Send on WhatsApp</a></p>
-  <div class="muted">Tell this PIN only to the person, after you have checked it is really them. It works once, for 24 hours. They enter it in the app under Forgot PIN, then choose a new PIN.</div></div>
- <div class="card">
-  <b>Issue a temporary PIN for a phone number</b><br><br>
-  <select id="role"><option value="customer">Customer</option><option value="driver">Driver</option></select>
-  <input id="phone" placeholder="Phone number" maxlength="13" inputmode="numeric">
-  <button onclick="issuePhone()">Issue temporary PIN</button>
- </div>
- <div class="card">
-  <b>Requests</b> <button onclick="load()" style="margin-left:10px">Refresh</button>
-  <table><thead><tr><th>When</th><th>Who</th><th>Phone</th><th>Status</th><th></th></tr></thead><tbody id="rows"></tbody></table>
-  <div class="muted" id="empty"></div>
- </div>
-</main>
-<script>
-var sec = sessionStorage.getItem('pinsec') || '';
-document.getElementById('sec').value = sec;
-function say(t){ document.getElementById('msg').textContent = t || ''; }
-function save(){ sec = document.getElementById('sec').value.trim(); sessionStorage.setItem('pinsec', sec); load(); }
-async function api(path, body){
-  var o = { headers: { 'x-admin-secret': sec, 'Content-Type': 'application/json' } };
-  if (body) { o.method = 'POST'; o.body = JSON.stringify(body); }
-  var r = await fetch(path, o); var j = {}; try { j = await r.json(); } catch(e){}
-  if (!r.ok) throw new Error(j.error || ('Error ' + r.status));
-  return j;
-}
-function showPin(j){
-  document.getElementById('big').style.display = 'block';
-  document.getElementById('bigtxt').textContent = (j.role === 'driver' ? 'Driver ' : 'Customer ') + (j.name || '') + ' (' + j.phone + ') - temporary PIN:';
-  document.getElementById('bigpin').textContent = j.temp_pin;
-  var num = String(j.phone).replace(/[^0-9]/g, ''); if (num.length === 10) num = '91' + num;
-  var who = j.role === 'driver' ? 'Urban Ride Partner' : 'Urban Ride';
-  var text = 'Your ' + who + ' temporary PIN is ' + j.temp_pin + '. It works once and expires in ' + (j.hours || 24) + ' hours. Open the app, tap Forgot PIN, tap "I already have a temporary PIN", enter this PIN and choose a new PIN. Do not share it with anyone.';
-  document.getElementById('wa').href = 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
-  window.scrollTo(0, 0);
-}
-async function issue(id){ try { showPin(await api('/admin/pin-resets/issue', { id: id })); load(); } catch(e){ say(e.message); } }
-async function issuePhone(){
-  try { showPin(await api('/admin/pin-resets/issue', { role: document.getElementById('role').value, phone: document.getElementById('phone').value.trim() })); load(); }
-  catch(e){ say(e.message); }
-}
-async function reject(id){ try { await api('/admin/pin-resets/' + id + '/reject', {}); load(); } catch(e){ say(e.message); } }
-function td(tr, text){ var c = document.createElement('td'); c.textContent = text; tr.appendChild(c); return c; }
-async function load(){
-  if (!sec) return;
-  try {
-    var j = await api('/admin/pin-resets'); say('');
-    var tb = document.getElementById('rows'); tb.textContent = '';
-    j.items.forEach(function(r){
-      var tr = document.createElement('tr');
-      td(tr, new Date(r.created_at).toLocaleString());
-      td(tr, (r.role === 'driver' ? 'Driver ' : 'Customer ') + (r.name || ''));
-      td(tr, r.phone);
-      var s = td(tr, ''); var t = document.createElement('span'); t.className = 'tag ' + r.status; t.textContent = r.status; s.appendChild(t);
-      var a = td(tr, '');
-      if (r.status === 'REQUESTED' || r.status === 'ISSUED') {
-        var b1 = document.createElement('button'); b1.textContent = r.status === 'ISSUED' ? 'New PIN' : 'Issue PIN'; b1.onclick = function(){ issue(r.id); }; a.appendChild(b1);
-        var b2 = document.createElement('button'); b2.className = 'alt'; b2.textContent = 'Reject'; b2.style.marginLeft = '6px'; b2.onclick = function(){ reject(r.id); }; a.appendChild(b2);
-      }
-      tb.appendChild(tr);
-    });
-    document.getElementById('empty').textContent = j.items.length ? '' : 'No requests yet.';
-  } catch(e){ say(e.message); }
-}
-load();
-</script></body></html>`;

@@ -242,16 +242,28 @@ const PAGE = `<!DOCTYPE html>
   .cr textarea { flex:1; resize:none; height:46px; padding:9px 12px; border-radius:10px; border:1px solid var(--line); font:inherit; }
   .qrp { display:flex; gap:6px; flex-wrap:wrap; padding:8px 12px 0; }
   .qrp button { font-size:12px; padding:5px 10px; background:#eef1f6; color:var(--ink); font-weight:500; }
+  #pinView { max-width:1100px; margin:0 auto; padding:18px 16px 60px; display:none; }
+  .pcard { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+  .pcard h3 { margin:0 0 12px; font-size:16px; }
+  .pcard input, .pcard select { padding:9px 12px; border-radius:8px; border:1px solid var(--line); font:inherit; }
+  .ptable { width:100%; border-collapse:collapse; }
+  .ptable td, .ptable th { padding:10px 8px; border-bottom:1px solid var(--line); text-align:left; font-size:14px; vertical-align:middle; }
+  .ptable th { color:var(--mute); font-size:12px; font-weight:700; }
+  .REQUESTED { background:var(--warnbg); color:var(--warn); } .ISSUED { background:#e3f0ff; color:#0b57b0; } .USED { background:var(--okbg); color:var(--ok); }
+  .LOCKED,.EXPIRED,.REPLACED { background:var(--badbg); color:var(--bad); }
+  #pinBig { display:none; background:#fff8e1; border:2px solid var(--yellow); border-radius:14px; padding:18px; margin-bottom:14px; }
+  #pinBig .pp { font-size:46px; font-weight:800; letter-spacing:12px; margin:6px 0; }
 </style>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 </head>
 <body>
 <header>
-  <h1>🚖 Urban<span>Ride</span> · Driver verification</h1>
+  <h1>🚖 Urban<span>Ride</span> · <b id="h1t" style="font-weight:inherit">Driver verification</b></h1>
   <div class="secret">
     <button class="vb on" id="vbtnV" onclick="view('v')">Verification</button>
     <button class="vb" id="vbtnM" onclick="view('m')">🗺 Live map</button>
     <button class="vb" id="vbtnS" onclick="view('s')">💬 Support <span id="supBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
+    <button class="vb" id="vbtnP" onclick="view('p')">🔑 PIN reset <span id="pinBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
     <input id="secret" type="password" placeholder="Admin secret">
     <button class="btn-y" onclick="saveSecret()">Load</button>
   </div>
@@ -279,6 +291,27 @@ const PAGE = `<!DOCTYPE html>
     <div class="chatbox" id="supChat"><div class="empty" style="margin:auto">Pick a conversation on the left.</div></div>
   </div>
 </section>
+<section id="pinView">
+  <div id="pinBig"><div id="pinBigTxt"></div><div class="pp" id="pinBigPin"></div>
+    <p><a id="pinWa" target="_blank" rel="noopener" style="display:inline-block;padding:10px 18px;background:#25d366;color:#fff;border-radius:8px;text-decoration:none;font-weight:700">Send on WhatsApp</a>
+       <button class="btn-ghost" style="margin-left:8px" onclick="$('pinBig').style.display='none'">Hide</button></p>
+    <div style="color:var(--mute);font-size:13px">Tell this PIN only to the person, after you have checked it is really them. It works once, for 24 hours. They enter it in the app under Forgot PIN, then choose a new PIN.</div>
+  </div>
+  <div class="pcard">
+    <h3>Issue a temporary PIN for a phone number</h3>
+    <div class="bar" style="margin:0">
+      <select id="pinRole"><option value="customer">Customer</option><option value="driver">Driver</option></select>
+      <input id="pinPhone" placeholder="Phone number" maxlength="13" inputmode="numeric">
+      <button class="btn-y" onclick="pinIssuePhone()">Issue temporary PIN</button>
+    </div>
+  </div>
+  <div class="pcard">
+    <div class="bar"><h3 style="margin:0;flex:1">Forgot-PIN requests</h3><button class="btn-ghost" onclick="pinLoad()">Refresh</button></div>
+    <div id="pinNote"></div>
+    <table class="ptable"><thead><tr><th>When</th><th>Who</th><th>Phone</th><th>Status</th><th></th></tr></thead><tbody id="pinRows"></tbody></table>
+    <div class="empty" id="pinEmpty" style="display:none">No requests yet.</div>
+  </div>
+</section>
 <div id="lb" onclick="this.style.display='none'"><img id="lbimg" alt=""></div>
 <div class="toast" id="toast"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -287,7 +320,7 @@ var DRIVERS = [], FILTER = 'review';
 var $ = function (id) { return document.getElementById(id); };
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
 function secret() { try { return localStorage.getItem('adm') || ''; } catch (e) { return ''; } }
-function saveSecret() { try { localStorage.setItem('adm', $('secret').value.trim()); } catch (e) {} load(); }
+function saveSecret() { try { localStorage.setItem('adm', $('secret').value.trim()); } catch (e) {} load(); pinLoad(); }
 function toast(t) { var el = $('toast'); el.textContent = t; el.style.display = 'block'; setTimeout(function () { el.style.display = 'none'; }, 2600); }
 function setF(f) {
   FILTER = f;
@@ -383,9 +416,13 @@ function view(v) {
   $('mainV').style.display = v === 'v' ? '' : 'none';
   $('mapView').style.display = v === 'm' ? 'block' : 'none';
   $('supView').style.display = v === 's' ? 'block' : 'none';
-  $('vbtnV').classList.toggle('on', v === 'v'); $('vbtnM').classList.toggle('on', v === 'm'); $('vbtnS').classList.toggle('on', v === 's');
+  $('pinView').style.display = v === 'p' ? 'block' : 'none';
+  $('vbtnV').classList.toggle('on', v === 'v'); $('vbtnM').classList.toggle('on', v === 'm'); $('vbtnS').classList.toggle('on', v === 's'); $('vbtnP').classList.toggle('on', v === 'p');
+  $('h1t').textContent = ({ v: 'Driver verification', m: 'Live map', s: 'Support', p: 'PIN resets' })[v] || 'Driver verification';
   SUPVIEW = (v === 's');
+  PINVIEW = (v === 'p');
   if (v === 's') { supLoad(true); }
+  if (v === 'p') { pinLoad(); }
   if (v === 'm') { initMap(); refreshLive(); if (!LIVE) LIVE = setInterval(refreshLive, 5000); }
   else if (LIVE) { clearInterval(LIVE); LIVE = null; }
 }
@@ -523,9 +560,61 @@ document.addEventListener('click', function (ev) {
 });
 document.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey) && ev.target && ev.target.id === 'crText') supSend(); });
 setInterval(function () { if (secret() && !document.hidden) supLoad(); }, 6000);
+// ---------------- PIN resets (backend in pin_reset.js) ----------------
+var PINVIEW = false;
+function pinShow(j) {
+  $('pinBig').style.display = 'block';
+  $('pinBigTxt').textContent = (j.role === 'driver' ? 'Driver ' : 'Customer ') + (j.name || '') + ' (' + j.phone + ') - temporary PIN:';
+  $('pinBigPin').textContent = j.temp_pin;
+  var num = String(j.phone).replace(/[^0-9]/g, ''); if (num.length === 10) num = '91' + num;
+  var who = j.role === 'driver' ? 'Urban Ride Partner' : 'Urban Ride';
+  var text = 'Your ' + who + ' temporary PIN is ' + j.temp_pin + '. It works once and expires in ' + (j.hours || 24) + ' hours. Open the app, tap Forgot PIN, tap "I already have a temporary PIN", enter this PIN and choose a new PIN. Do not share it with anyone.';
+  $('pinWa').href = 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
+  window.scrollTo(0, 0);
+}
+async function pinIssue(id) {
+  try { pinShow(await api('/admin/pin-resets/issue', { id: id })); pinLoad(); } catch (e) { toast(e.message); }
+}
+async function pinIssuePhone() {
+  try { pinShow(await api('/admin/pin-resets/issue', { role: $('pinRole').value, phone: $('pinPhone').value.trim() })); $('pinPhone').value = ''; pinLoad(); }
+  catch (e) { toast(e.message); }
+}
+async function pinReject(id) {
+  if (!confirm('Reject this PIN reset request?')) return;
+  try { await api('/admin/pin-resets/' + encodeURIComponent(id) + '/reject', {}); toast('Request rejected'); pinLoad(); } catch (e) { toast(e.message); }
+}
+function pinTd(tr, text) { var c = document.createElement('td'); c.textContent = text; tr.appendChild(c); return c; }
+async function pinLoad() {
+  if (!secret()) { if (PINVIEW) $('pinNote').innerHTML = '<div class="msg">Type the admin secret above and press Load.</div>'; return; }
+  try {
+    var j = await api('/admin/pin-resets'), items = j.items || [];
+    var n = items.filter(function (r) { return r.status === 'REQUESTED'; }).length, b = $('pinBadge');
+    b.style.display = n ? 'inline-block' : 'none'; b.textContent = n;
+    if (!PINVIEW) return;
+    $('pinNote').innerHTML = '';
+    var tb = $('pinRows'); tb.textContent = '';
+    items.forEach(function (r) {
+      var tr = document.createElement('tr');
+      pinTd(tr, new Date(r.created_at).toLocaleString());
+      pinTd(tr, (r.role === 'driver' ? 'Driver ' : 'Customer ') + (r.name || ''));
+      pinTd(tr, r.phone);
+      var s = pinTd(tr, ''), t = document.createElement('span'); t.className = 'pill ' + r.status; t.textContent = r.status; s.appendChild(t);
+      var a = pinTd(tr, '');
+      if (r.status === 'REQUESTED' || r.status === 'ISSUED') {
+        var b1 = document.createElement('button'); b1.className = 'btn-y'; b1.textContent = r.status === 'ISSUED' ? 'New PIN' : 'Issue PIN'; b1.onclick = function () { pinIssue(r.id); }; a.appendChild(b1);
+        var b2 = document.createElement('button'); b2.className = 'btn-bad'; b2.textContent = 'Reject'; b2.style.marginLeft = '6px'; b2.onclick = function () { pinReject(r.id); }; a.appendChild(b2);
+      }
+      tb.appendChild(tr);
+    });
+    $('pinEmpty').style.display = items.length ? 'none' : 'block';
+  } catch (e) { if (PINVIEW) $('pinNote').innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }
+}
+setInterval(function () { if (secret() && !document.hidden) pinLoad(); }, 30000);
 $('secret').value = secret();
 load();
 supLoad();
+pinLoad();
+if (location.hash === '#pin') view('p');
 </script>
 </body>
 </html>`;
