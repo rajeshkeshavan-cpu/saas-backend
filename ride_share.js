@@ -36,7 +36,7 @@ function tick(){
  fetch('/track/'+token+'/data',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){
   if(d.error){t('st',d.error);return;}
   if(d.ended){document.getElementById('end').style.display='block';document.getElementById('map').style.display='none';document.getElementById('info').style.display='none';t('st','Trip ended');return;}
-  t('who',(d.name?d.name:'Your contact')+' is on an UrbanRide');
+  t('who',d.by==='driver'?('Driver '+(d.name||d.driver_name||'')+' is on a trip'):((d.name?d.name:'Your contact')+' is on an UrbanRide'));
   t('st',LBL[d.status]||d.status);t('dn',d.driver_name);t('vn',d.vehicle_number);t('fa',d.from_address);t('ta',d.to_address);
   if(d.from&&!fromM){fromM=L.marker([d.from.lat,d.from.lng]).addTo(map).bindPopup('Pickup');}
   if(d.to&&!toM){toM=L.marker([d.to.lat,d.to.lng]).addTo(map).bindPopup('Drop');}
@@ -52,7 +52,19 @@ tick();setInterval(tick,5000);
 </script></body></html>`;
 
 module.exports = function mount(app, ctx) {
-  const { redis, rides, customerAcc } = ctx;
+  const { redis, rides, customerAcc, jwt, JWT_SECRET } = ctx;
+  // who is asking: a rider (their customer login) or the driver on that ride (driver login)
+  const whoIs = async (req, ride) => {
+    try { const c = await customerAcc.customerFromReq(req); if (c && ride.customer_id === c.customer_id) return 'customer'; } catch (e) {}
+    try {
+      if (jwt && JWT_SECRET) {
+        const tok = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
+        const pl = tok ? jwt.verify(tok, JWT_SECRET) : null;
+        if (pl && pl.driver_id && ride.driver_id && String(pl.driver_id) === String(ride.driver_id)) return 'driver';
+      }
+    } catch (e) {}
+    return null;
+  };
   const hits = new Map();
   const tooMany = (ip) => {
     const now = Date.now();
@@ -66,10 +78,9 @@ module.exports = function mount(app, ctx) {
   // customer makes (or re-uses) a share link for their live ride
   app.post('/rides/:id/share', async (req, res) => {
     try {
-      const cust = await customerAcc.customerFromReq(req);
-      if (!cust) return res.status(401).json({ error: 'Please log in again' });
       const ride = rides.get(req.params.id);
-      if (!ride || ride.customer_id !== cust.customer_id) return res.status(404).json({ error: 'Ride not found' });
+      const by = ride ? await whoIs(req, ride) : null;
+      if (!by) return res.status(ride ? 404 : 404).json({ error: ride ? 'Ride not found' : 'Ride not found' });
       if (!LIVE.includes(String(ride.status || '').toUpperCase())) return res.status(409).json({ error: 'Sharing is available once a driver has accepted your ride' });
       const name = String((req.body && req.body.name) || '').replace(/[^\p{L}\p{N} .'-]/gu, '').trim().slice(0, 30);
       let token = await redis.get('shareride:' + ride.ride_id);
@@ -78,7 +89,7 @@ module.exports = function mount(app, ctx) {
         await redis.set('shareride:' + ride.ride_id, token, 'EX', TTL_SECONDS);
       }
       let keep = ''; try { const prev = await redis.get('sharelink:' + token); if (prev) keep = JSON.parse(prev).name || ''; } catch (e) {}
-      await redis.set('sharelink:' + token, JSON.stringify({ ride_id: ride.ride_id, name: name || keep }), 'EX', TTL_SECONDS);
+      await redis.set('sharelink:' + token, JSON.stringify({ ride_id: ride.ride_id, name: name || keep, by }), 'EX', TTL_SECONDS);
       res.json({ success: true, url: baseUrl(req) + '/track/' + token });
     } catch (e) {
       console.log('ride share error', e.message);
@@ -106,6 +117,7 @@ module.exports = function mount(app, ctx) {
       const pt = (p) => (p && isFinite(Number(p.lat)) && isFinite(Number(p.lng)) ? { lat: Number(p.lat), lng: Number(p.lng) } : null);
       res.json({
         name: link.name || '',
+        by: link.by || 'customer',
         status: String(ride.status).toUpperCase(),
         driver_name: ride.driver_name || '',
         vehicle_number: ride.vehicle_number || '',
