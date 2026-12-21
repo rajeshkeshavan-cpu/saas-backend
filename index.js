@@ -1793,6 +1793,7 @@ try { require('./admin_docs')(app, { supabase, getDriverIdFromToken }); } catch(
 try { require('./pin_reset')(app, { supabase, bcrypt, crypto }); } catch(e) { console.log('pin_reset not mounted:', e.message); }
 try { require('./account_delete')(app, { supabase, jwt, JWT_SECRET, crypto }); } catch(e) { console.log('account_delete not mounted:', e.message); }
 try { require('./support_chat')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('support_chat not mounted:', e.message); }
+try { require('./ride_share')(app, { redis, rides, customerAcc }); } catch(e) { console.log('ride_share not mounted:', e.message); }
 try { require('./privacy_page')(app); } catch(e) { console.log('privacy_page not mounted:', e.message); }
 
 const PORT = process.env.PORT || 3000;
