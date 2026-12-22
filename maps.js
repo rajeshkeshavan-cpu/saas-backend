@@ -36,17 +36,23 @@ module.exports = function mountMaps(app, { customerAcc, jwt, JWT_SECRET } = {}) 
   }
 
   // ---- short memory cache: the same search / point / route asked again within 10 minutes is not paid for twice
+  // How long each kind of answer may be reused: addresses hardly ever change, searches rarely, a route a little less (traffic time).
   const cache = new Map();
-  const CACHE_MS = 10 * 60 * 1000;
-  function cached(k) { const c = cache.get(k); if (c && Date.now() - c.at < CACHE_MS) return c.v; if (c) cache.delete(k); return null; }
-  function remember(k, v) { cache.set(k, { v, at: Date.now() }); if (cache.size > 3000) cache.delete(cache.keys().next().value); }
+  const TTL = { s: 60 * 60 * 1000, r: 24 * 60 * 60 * 1000, d: 15 * 60 * 1000 };
+  function cached(k) { const c = cache.get(k); if (c && Date.now() - c.at < c.ttl) { used.saved += 1; return c.v; } if (c) cache.delete(k); return null; }
+  function remember(k, v) { cache.set(k, { v, at: Date.now(), ttl: TTL[k[0]] || 600000 }); if (cache.size > 5000) cache.delete(cache.keys().next().value); }
+  // paid Ola calls vs calls saved by the cache, written to the log once an hour (so the Krutrim bill is never a surprise)
+  const used = { search: 0, reverse: 0, route: 0, saved: 0 };
   setInterval(() => {
     const now = Date.now();
     for (const [k, v] of hits) if (now - v.first > 3600000) hits.delete(k);
-    for (const [k, c] of cache) if (now - c.at > CACHE_MS) cache.delete(k);
-  }, 600000).unref();
+    for (const [k, c] of cache) if (now - c.at > c.ttl) cache.delete(k);
+    if (used.search || used.reverse || used.route) console.log(`maps usage last hour: paid search ${used.search}, reverse ${used.reverse}, route ${used.route}; saved by cache ${used.saved}`);
+    used.search = used.reverse = used.route = used.saved = 0;
+  }, 3600000).unref();
 
   async function ola(method, path, query) {
+    if (path.includes('autocomplete')) used.search += 1; else if (path.includes('reverse')) used.reverse += 1; else used.route += 1;
     const url = new URL(BASE + path);
     for (const [k, v] of Object.entries(query || {})) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, String(v));
     url.searchParams.set('api_key', KEY());
@@ -161,35 +167,54 @@ module.exports = function mountMaps(app, { customerAcc, jwt, JWT_SECRET } = {}) 
   });
 
   // ------------------------------------------------------------------ road route
+  // One function for the app's route AND the fare quote, so both use the same Ola route (and pay for it once).
+  async function routeFor(pts) {
+    const fmt = (p) => `${p[0].toFixed(6)},${p[1].toFixed(6)}`;
+    const ck = 'd|' + pts.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join('|');
+    const hit = cached(ck);
+    if (hit) return hit;
+    const mid = pts.slice(1, -1);
+    const j = await ola('POST', '/routing/v1/directions', {
+      origin: fmt(pts[0]),
+      destination: fmt(pts[pts.length - 1]),
+      waypoints: mid.length ? mid.map(fmt).join('|') : undefined,
+      alternatives: false,
+      steps: false,
+      overview: 'full',
+      language: 'en',
+    });
+    const route = (j.routes || [])[0];
+    if (!route) throw new Error('no route');
+    const legs = route.legs || [];
+    const meters = legs.reduce((s2, l) => s2 + (Number(l.distance) || 0), 0);
+    const secs = legs.reduce((s2, l) => s2 + (Number(l.duration) || 0), 0);
+    if (!(meters > 0)) throw new Error('route has no distance');
+    const line = route.overview_polyline ? decodePolyline(String(route.overview_polyline)) : pts;
+    const out = { ok: true, source: 'ola', km: Math.round(meters / 10) / 100, minutes: Math.max(1, Math.round(secs / 60)), points: line };
+    remember(ck, out);
+    return out;
+  }
+
+  // for pricing.js: the fare is worked out on this same route. Returns null when Ola cannot answer (pricing then uses its own backup).
+  app.locals = app.locals || {};
+  app.locals.olaRoute = async (a, b) => {
+    try {
+      if (!KEY()) return null;
+      const pts = [[Number(a.lat), Number(a.lng)], [Number(b.lat), Number(b.lng)]];
+      if (!pts.every((p) => okLatLng(p[0], p[1]))) return null;
+      return await routeFor(pts);
+    } catch (e) {
+      console.log('maps olaRoute (fare) failed:', e.message);
+      return null;
+    }
+  };
+
   app.get('/maps/route', async (req, res) => {
     try {
       if (!(await gate(req, res, 'route', 20))) return;
-      const pts = String(req.query.points || '').split('|').map((s) => s.split(',').map(Number)).filter((p) => p.length === 2 && okLatLng(p[0], p[1]));
+      const pts = String(req.query.points || '').split('|').map((s2) => s2.split(',').map(Number)).filter((p) => p.length === 2 && okLatLng(p[0], p[1]));
       if (pts.length < 2 || pts.length > 7) return res.status(400).json({ error: 'Give 2 to 7 points' });
-      const fmt = (p) => `${p[0].toFixed(6)},${p[1].toFixed(6)}`;
-      const ck = 'd|' + pts.map((p) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`).join('|');
-      const hit = cached(ck);
-      if (hit) return res.json(hit);
-      const mid = pts.slice(1, -1);
-      const j = await ola('POST', '/routing/v1/directions', {
-        origin: fmt(pts[0]),
-        destination: fmt(pts[pts.length - 1]),
-        waypoints: mid.length ? mid.map(fmt).join('|') : undefined,
-        alternatives: false,
-        steps: false,
-        overview: 'full',
-        language: 'en',
-      });
-      const route = (j.routes || [])[0];
-      if (!route) throw new Error('no route');
-      const legs = route.legs || [];
-      const meters = legs.reduce((s, l) => s + (Number(l.distance) || 0), 0);
-      const secs = legs.reduce((s, l) => s + (Number(l.duration) || 0), 0);
-      if (!(meters > 0)) throw new Error('route has no distance');
-      const line = route.overview_polyline ? decodePolyline(String(route.overview_polyline)) : pts;
-      const out = { ok: true, source: 'ola', km: Math.round(meters / 10) / 100, minutes: Math.max(1, Math.round(secs / 60)), points: line };
-      remember(ck, out);
-      res.json(out);
+      res.json(await routeFor(pts));
     } catch (e) {
       console.log('maps/route failed:', e.message);
       res.status(502).json({ error: 'Route unavailable' });

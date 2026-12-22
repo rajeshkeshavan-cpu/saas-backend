@@ -132,12 +132,22 @@ function istNow(date = new Date()) {
 }
 
 const routeCache = new Map();
+let appRef = null; // set when mounted; maps.js puts its Ola route lookup on app.locals.olaRoute
 async function getRoute(a, b) {
   const key = [a.lat, a.lng, b.lat, b.lng].map((v) => Number(v).toFixed(4)).join(',');
   const hit = routeCache.get(key);
   if (hit && Date.now() - hit.at < 300000) return hit.value;
   let value = null;
+  // 1) the same Ola Maps route the rider's app shows (so the km on screen and the fare agree, and Ola is paid once)
   try {
+    const fn = appRef && appRef.locals && appRef.locals.olaRoute;
+    if (fn) {
+      const o = await fn(a, b);
+      if (o && o.km > 0) value = { km: o.km, minutes: Math.max(1, Math.ceil(o.minutes)), estimated: false, coords: o.points };
+    }
+  } catch (e) {}
+  // 2) backup: the public OSRM server
+  if (!value) try {
     const url = `https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson&alternatives=false&steps=false`;
     const r = await fetch(url, { headers: { 'User-Agent': 'saas-ride-backend/1.0' }, signal: AbortSignal.timeout(8000) });
     if (r.ok) {
@@ -295,6 +305,7 @@ function adminOk(req) {
 }
 
 function mount(app, ctx) {
+  appRef = app;
   const { redis, customerAcc } = ctx;
 
   app.post('/fare/quote', async (req, res) => {
@@ -395,6 +406,6 @@ mount.takeQuote = async (redis, quote_id, customer_id) => {
     return null;
   }
 };
-mount._test = { sanitize, priceFor, computeSurge, istNow, nightPct, DEFAULTS };
+mount._test = { sanitize, priceFor, computeSurge, istNow, nightPct, getRoute, DEFAULTS };
 
 module.exports = mount;
