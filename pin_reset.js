@@ -44,7 +44,7 @@ module.exports = function mountPinReset(app, { supabase, bcrypt, crypto }) {
 
   // ------------------------------------------------------------------ app side
   app.post('/pin-reset/request', async (req, res) => {
-    const same = { ok: true, message: 'Request sent. Urban Ride support will contact you to confirm it is you and give you a temporary PIN.' };
+    const same = { ok: true, message: 'Request sent. BanniRide support will contact you to confirm it is you and give you a temporary PIN.' };
     try {
       if (!supabase) return res.status(500).json({ error: 'Database not configured' });
       const role = String((req.body || {}).role || '').trim();

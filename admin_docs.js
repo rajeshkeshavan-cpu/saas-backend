@@ -161,7 +161,7 @@ const PAGE = `<!DOCTYPE html>
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>UrbanRide Driver Verification</title>
+<title>BanniRide Driver Verification</title>
 <style>
   :root { --bg:#f4f6fa; --card:#fff; --ink:#14213d; --mute:#6b7690; --line:#e3e8f1; --brand:#0f2340; --yellow:#ffc629;
           --ok:#1b8a3b; --okbg:#e6f6ea; --warn:#a86a00; --warnbg:#fff3d6; --bad:#c62828; --badbg:#fdeaea; --miss:#8a93a6; --missbg:#eef1f6; }
@@ -242,6 +242,15 @@ const PAGE = `<!DOCTYPE html>
   .cr textarea { flex:1; resize:none; height:46px; padding:9px 12px; border-radius:10px; border:1px solid var(--line); font:inherit; }
   .qrp { display:flex; gap:6px; flex-wrap:wrap; padding:8px 12px 0; }
   .qrp button { font-size:12px; padding:5px 10px; background:#eef1f6; color:var(--ink); font-weight:500; }
+  #grvView { max-width:1200px; margin:0 auto; padding:18px 16px 60px; display:none; }
+  .OPEN { background:var(--warnbg); color:var(--warn); } .IN_PROGRESS { background:#e3f0ff; color:#0b57b0; } .RESOLVED { background:var(--okbg); color:var(--ok); }
+  .gc { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:14px 16px; margin-bottom:12px; }
+  .gh { display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; }
+  .gh .rl { margin:0; }
+  .gm { color:var(--mute); font-size:13px; margin:4px 0 8px; }
+  .gt { white-space:pre-wrap; word-break:break-word; margin:8px 0; }
+  .gc textarea { width:100%; min-height:64px; padding:9px 12px; border-radius:10px; border:1px solid var(--line); font:inherit; margin:8px 0; }
+  .ghist { font-size:13px; color:var(--mute); border-top:1px solid var(--line); margin-top:10px; padding-top:8px; white-space:pre-wrap; }
   #pinView { max-width:1100px; margin:0 auto; padding:18px 16px 60px; display:none; }
   .pcard { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
   .pcard h3 { margin:0 0 12px; font-size:16px; }
@@ -258,12 +267,13 @@ const PAGE = `<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>🚖 Urban<span>Ride</span> · <b id="h1t" style="font-weight:inherit">Driver verification</b></h1>
+  <h1>🚖 Banni<span>Ride</span> · <b id="h1t" style="font-weight:inherit">Driver verification</b></h1>
   <div class="secret">
     <button class="vb on" id="vbtnV" onclick="view('v')">Verification</button>
     <button class="vb" id="vbtnM" onclick="view('m')">🗺 Live map</button>
     <button class="vb" id="vbtnS" onclick="view('s')">💬 Support <span id="supBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
     <button class="vb" id="vbtnP" onclick="view('p')">🔑 PIN reset <span id="pinBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
+    <button class="vb" id="vbtnG" onclick="view('g')">📋 Grievances <span id="grvBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
     <input id="secret" type="password" placeholder="Admin secret">
     <button class="btn-y" onclick="saveSecret()">Load</button>
   </div>
@@ -312,6 +322,16 @@ const PAGE = `<!DOCTYPE html>
     <div class="empty" id="pinEmpty" style="display:none">No requests yet.</div>
   </div>
 </section>
+<section id="grvView">
+  <div class="bar">
+    <select id="grvF" onchange="grvRender()" style="padding:9px 12px;border-radius:8px;border:1px solid var(--line);font:inherit"><option value="ACTIVE">Open and in progress</option><option value="RESOLVED">Resolved</option><option value="ALL">All</option></select>
+    <input id="grvQ" type="search" placeholder="Search number, name, phone or text" oninput="grvRender()">
+    <button class="btn-ghost" onclick="grvLoad(true)">Refresh</button>
+    <button class="btn-ghost" onclick="grvCsv()">Download CSV</button>
+  </div>
+  <div id="grvNote"></div>
+  <div id="grvList"></div>
+</section>
 <div id="lb" onclick="this.style.display='none'"><img id="lbimg" alt=""></div>
 <div class="toast" id="toast"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
@@ -320,7 +340,7 @@ var DRIVERS = [], FILTER = 'review';
 var $ = function (id) { return document.getElementById(id); };
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
 function secret() { try { return localStorage.getItem('adm') || ''; } catch (e) { return ''; } }
-function saveSecret() { try { localStorage.setItem('adm', $('secret').value.trim()); } catch (e) {} load(); pinLoad(); }
+function saveSecret() { try { localStorage.setItem('adm', $('secret').value.trim()); } catch (e) {} load(); pinLoad(); grvLoad(true); }
 function toast(t) { var el = $('toast'); el.textContent = t; el.style.display = 'block'; setTimeout(function () { el.style.display = 'none'; }, 2600); }
 function setF(f) {
   FILTER = f;
@@ -417,8 +437,9 @@ function view(v) {
   $('mapView').style.display = v === 'm' ? 'block' : 'none';
   $('supView').style.display = v === 's' ? 'block' : 'none';
   $('pinView').style.display = v === 'p' ? 'block' : 'none';
+  $('grvView').style.display = v === 'g' ? 'block' : 'none'; $('vbtnG').classList.toggle('on', v === 'g'); GRVVIEW = (v === 'g'); if (v === 'g') grvLoad(true);
   $('vbtnV').classList.toggle('on', v === 'v'); $('vbtnM').classList.toggle('on', v === 'm'); $('vbtnS').classList.toggle('on', v === 's'); $('vbtnP').classList.toggle('on', v === 'p');
-  $('h1t').textContent = ({ v: 'Driver verification', m: 'Live map', s: 'Support', p: 'PIN resets' })[v] || 'Driver verification';
+  $('h1t').textContent = ({ v: 'Driver verification', m: 'Live map', s: 'Support', p: 'PIN resets', g: 'Grievances' })[v] || 'Driver verification';
   SUPVIEW = (v === 's');
   PINVIEW = (v === 'p');
   if (v === 's') { supLoad(true); }
@@ -497,7 +518,7 @@ async function supLoad(force) {
     SUPT = r.threads || [];
     var n = r.unread_total || 0, b = $('supBadge');
     b.style.display = n ? 'inline-block' : 'none'; b.textContent = n;
-    document.title = (n ? '(' + n + ') ' : '') + 'UrbanRide Admin';
+    document.title = (n ? '(' + n + ') ' : '') + 'BanniRide Admin';
     if (n > SUPLAST) supBeep();
     SUPLAST = n;
     if (SUPVIEW || force) supRenderList();
@@ -575,7 +596,7 @@ function pinShow(j) {
   $('pinBigTxt').textContent = (j.role === 'driver' ? 'Driver ' : 'Customer ') + (j.name || '') + ' (' + j.phone + ') - temporary PIN:';
   $('pinBigPin').textContent = j.temp_pin;
   var num = String(j.phone).replace(/[^0-9]/g, ''); if (num.length === 10) num = '91' + num;
-  var who = j.role === 'driver' ? 'Urban Ride Partner' : 'Urban Ride';
+  var who = j.role === 'driver' ? 'BanniRide Partner' : 'BanniRide';
   var text = 'Your ' + who + ' temporary PIN is ' + j.temp_pin + '. It works once and expires in ' + (j.hours || 24) + ' hours. Open the app, tap Forgot PIN, tap "I already have a temporary PIN", enter this PIN and choose a new PIN. Do not share it with anyone.';
   $('pinWa').href = 'https://wa.me/' + num + '?text=' + encodeURIComponent(text);
   window.scrollTo(0, 0);
@@ -623,8 +644,80 @@ async function pinLoad() {
   } catch (e) { if (PINVIEW) $('pinNote').innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }
 }
 setInterval(function () { if (secret() && !document.hidden) pinLoad(); }, 30000);
+// ---------------- Grievances (backend in grievance.js) ----------------
+var GRVVIEW = false, GRV = [];
+var GRVNAME = { OPEN: 'Open', IN_PROGRESS: 'In progress', RESOLVED: 'Resolved' };
+function grvAge(g) { return Math.floor(((g.resolved_at ? new Date(g.resolved_at) : new Date()) - new Date(g.created_at)) / 86400000); }
+function grvShown() {
+  var f = $('grvF').value, q = $('grvQ').value.trim().toLowerCase();
+  return GRV.filter(function (g) {
+    if (f === 'ACTIVE' && g.status === 'RESOLVED') return false;
+    if (f === 'RESOLVED' && g.status !== 'RESOLVED') return false;
+    return !q || [g.ref, g.user_name, g.user_phone, g.user_id, g.category, g.details, g.ride_ref, g.reply].join(' ').toLowerCase().indexOf(q) >= 0;
+  });
+}
+async function grvLoad(redraw) {
+  if (!secret()) { if (GRVVIEW) $('grvNote').innerHTML = '<div class="msg">Type the admin secret above and press Load.</div>'; return; }
+  try {
+    var r = await api('/admin/grievances');
+    GRV = r.grievances || [];
+    var n = r.open_total || 0, b = $('grvBadge');
+    b.style.display = n ? 'inline-block' : 'none'; b.textContent = n;
+    $('grvNote').innerHTML = '';
+    if (redraw && GRVVIEW) grvRender(); // the background refresh only updates the red number, so typing is never interrupted
+  } catch (e) { if (GRVVIEW) $('grvNote').innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }
+}
+function grvRender() {
+  var rows = grvShown();
+  $('grvList').innerHTML = rows.length ? rows.map(function (g) {
+    var days = grvAge(g), late = g.status !== 'RESOLVED' && days >= 3;
+    return '<div class="gc" data-gid="' + Number(g.id) + '"><div class="gh"><b>' + esc(g.ref) + '</b><span class="pill ' + esc(g.status) + '">' + esc(GRVNAME[g.status] || g.status) + '</span>' +
+      '<span class="rl ' + esc(g.role) + '">' + esc(g.role) + '</span><b>' + esc(g.category) + '</b>' + (late ? '<span class="pill REJECTED">' + days + ' days old</span>' : '') + '</div>' +
+      '<div class="gm">' + esc(g.user_name || g.user_id) + ' · ' + esc(g.user_phone || 'no phone') + ' · ' + esc(new Date(g.created_at).toLocaleString()) + (g.ride_ref ? ' · ride: ' + esc(g.ride_ref) : '') + '</div>' +
+      '<div class="gt">' + esc(g.details) + '</div>' +
+      '<textarea placeholder="Reply: what was done. The person sees this in the app.">' + esc(g.reply || '') + '</textarea>' +
+      '<div class="acts"><button class="btn-ghost" data-gs="IN_PROGRESS">' + (g.status === 'IN_PROGRESS' ? 'Save reply' : (g.status === 'RESOLVED' ? 'Reopen' : 'Start work')) + '</button>' +
+      '<button class="btn-ok" data-gs="RESOLVED">' + (g.status === 'RESOLVED' ? 'Save reply' : 'Mark resolved') + '</button><button class="btn-ghost" data-gh="1">History</button></div>' +
+      '<div class="ghist" style="display:none"></div></div>';
+  }).join('') : '<div class="empty">No complaints here.</div>';
+}
+document.addEventListener('click', async function (ev) {
+  var b = ev.target.closest ? ev.target.closest('[data-gs],[data-gh]') : null;
+  if (!b) return;
+  var card = b.closest('.gc'), id = card.dataset.gid;
+  b.disabled = true;
+  try {
+    if (b.dataset.gh) {
+      var h = card.querySelector('.ghist');
+      if (h.style.display !== 'none') { h.style.display = 'none'; }
+      else {
+        var r = await api('/admin/grievances/' + id + '/history');
+        h.innerHTML = (r.history || []).map(function (x) { return '<div>' + esc(new Date(x.created_at).toLocaleString()) + ' · <b>' + esc(GRVNAME[x.status] || x.status) + '</b>' + (x.note ? ' · ' + esc(x.note) : '') + '</div>'; }).join('') || 'No history.';
+        h.style.display = 'block';
+      }
+    } else {
+      await api('/admin/grievances/' + id, { status: b.dataset.gs, reply: card.querySelector('textarea').value.trim() });
+      toast('Saved'); await grvLoad(true);
+    }
+  } catch (e) { toast(e.message); }
+  b.disabled = false;
+});
+function grvCsv() {
+  var rows = grvShown(), Q = String.fromCharCode(34), NL = String.fromCharCode(13, 10);
+  if (!rows.length) return toast('Nothing to download');
+  var cell = function (v) { v = String(v == null ? '' : v); if (v && '=+-@'.indexOf(v[0]) >= 0) v = ' ' + v; return Q + v.split(Q).join(Q + Q) + Q; };
+  var when = function (t) { return t ? new Date(t).toLocaleString() : ''; };
+  var out = [['Complaint no', 'Received', 'From', 'Name', 'Phone', 'Type', 'Ride', 'Details', 'Status', 'Reply', 'Resolved on', 'Days']].concat(rows.map(function (g) {
+    return [g.ref, when(g.created_at), g.role, g.user_name, g.user_phone, g.category, g.ride_ref, g.details, GRVNAME[g.status], g.reply, when(g.resolved_at), grvAge(g)];
+  })).map(function (r) { return r.map(cell).join(','); }).join(NL);
+  var a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([String.fromCharCode(65279) + out], { type: 'text/csv;charset=utf-8' }));
+  a.download = 'banniride-grievances.csv'; document.body.appendChild(a); a.click(); a.remove();
+}
+setInterval(function () { if (secret() && !document.hidden) grvLoad(false); }, 30000);
 $('secret').value = secret();
 load();
+grvLoad(true);
 supLoad();
 pinLoad();
 if (location.hash === '#pin') view('p');

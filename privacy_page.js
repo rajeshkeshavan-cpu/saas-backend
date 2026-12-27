@@ -1,6 +1,8 @@
-// privacy_page.js - public privacy policy page for the Urban Ride apps (needed by Google Play).
+// privacy_page.js - public privacy policy page for the BanniRide apps (needed by Google Play).
 // Mounted from index.js:  require('./privacy_page')(app);
 // Set SUPPORT_EMAIL on Render (the address people write to for questions and deletion requests).
+
+const { OFFICER } = require('./grievance');
 
 module.exports = function mountPrivacy(app) {
   const email = () => String(process.env.SUPPORT_EMAIL || '').trim();
@@ -11,16 +13,16 @@ module.exports = function mountPrivacy(app) {
     const contact = mail ? `<a href="mailto:${esc(mail)}">${esc(mail)}</a>` : 'the support contact listed on our Google Play page';
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Urban Ride - Privacy Policy</title>
+<title>BanniRide - Privacy Policy</title>
 <style>
  body{font-family:system-ui,Arial,sans-serif;max-width:820px;margin:0 auto;padding:24px 18px 60px;line-height:1.6;color:#1a1a1a}
  h1{font-size:28px;margin-bottom:4px} h2{font-size:20px;margin-top:30px} .muted{color:#666;font-size:14px}
  li{margin-bottom:6px} table{border-collapse:collapse;width:100%;font-size:14px} td,th{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top} th{background:#f4f4f4}
 </style></head><body>
 <h1>Privacy Policy</h1>
-<p class="muted">Urban Ride (customer app) and Urban Ride Partner (driver app) &middot; Last updated: 10 December 2026</p>
+<p class="muted">BanniRide (customer app) and BanniRide Partner (driver app) &middot; Last updated: 27 December 2026</p>
 
-<p>Urban Ride is operated by Rajesh Keshavan, Bangalore, Karnataka, India ("we", "us"). This policy explains what information the Urban Ride customer app and the Urban Ride Partner driver app collect, why, who we share it with, and the choices you have. By using the apps you agree to this policy.</p>
+<p>BanniRide is operated by Rajesh Keshavan, Bangalore, Karnataka, India ("we", "us"). This policy explains what information the BanniRide customer app and the BanniRide Partner driver app collect, why, who we share it with, and the choices you have. By using the apps you agree to this policy.</p>
 
 <h2>1. Information we collect</h2>
 <table>
@@ -30,6 +32,7 @@ module.exports = function mountPrivacy(app) {
 <tr><td>Precise location</td><td>Riders (while using the app), drivers (while online or on a trip)</td><td>To show nearby drivers, set pickup and drop points, route and track a trip, and calculate fares. Drivers' location is shared with the rider during a trip.</td></tr>
 <tr><td>Ride details: pickup, drop, fare, distance, time, status, ratings</td><td>Riders, drivers</td><td>To provide the trip, show your ride history and earnings, and resolve disputes.</td></tr>
 <tr><td>Chat messages between rider and driver</td><td>Riders, drivers</td><td>To let you communicate during a trip.</td></tr>
+<tr><td>Complaints you send us (type, what happened, ride details) and our replies</td><td>Riders, drivers</td><td>To look into your complaint, tell you the result and keep the records the transport authority may ask for.</td></tr>
 <tr><td>Identity and vehicle documents (for example driving licence, vehicle registration, ID proof) and photos including a selfie</td><td>Drivers</td><td>To verify drivers before they can accept rides, and to check from time to time that the person driving is the verified driver.</td></tr>
 <tr><td>Vehicle number</td><td>Drivers</td><td>To show riders which vehicle is coming.</td></tr>
 <tr><td>UPI ID</td><td>Drivers</td><td>So riders can pay the driver directly by UPI.</td></tr>
@@ -75,25 +78,29 @@ module.exports = function mountPrivacy(app) {
 
 <h2>10. Contact</h2>
 <p>Questions or requests about privacy: ${contact}.</p>
+
+<h2 id="grievance">11. Grievance officer</h2>
+<p>${esc(OFFICER.name)}<br>Phone: ${esc(OFFICER.phone)}<br>Email: <a href="mailto:${esc(OFFICER.email)}">${esc(OFFICER.email)}</a></p>
+<p>You can also send a complaint from the Grievance page in the app menu and follow its status there.</p>
 </body></html>`;
   }
 
   function deletePage() {
     const mail = email();
     const contact = mail ? `<a href="mailto:${esc(mail)}">${esc(mail)}</a>` : 'the support contact listed on our Google Play page';
-    const subj = encodeURIComponent('Delete my Urban Ride account');
+    const subj = encodeURIComponent('Delete my BanniRide account');
     const link = mail ? `<a href="mailto:${esc(mail)}?subject=${subj}">${esc(mail)}</a>` : contact;
     return `<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Urban Ride - Delete your account</title>
+<title>BanniRide - Delete your account</title>
 <style>body{font-family:system-ui,Arial,sans-serif;max-width:760px;margin:0 auto;padding:24px 18px 60px;line-height:1.6;color:#1a1a1a}h1{font-size:28px}h2{font-size:20px;margin-top:28px}li{margin-bottom:6px}.box{background:#fff8e1;border:2px solid #ffc629;border-radius:10px;padding:14px 18px}</style></head><body>
-<h1>Delete your Urban Ride account</h1>
-<p>This page is for users of <strong>Urban Ride</strong> (rider app) and <strong>Urban Ride Partner</strong> (driver app), published by Rajesh Keshavan.</p>
+<h1>Delete your BanniRide account</h1>
+<p>This page is for users of <strong>BanniRide</strong> (rider app) and <strong>BanniRide Partner</strong> (driver app), published by Rajesh Keshavan.</p>
 
 <h2>How to request deletion</h2>
 <div class="box"><ol>
 <li>Send an email to ${link} from your email app.</li>
-<li>Use the subject <em>"Delete my Urban Ride account"</em>.</li>
+<li>Use the subject <em>"Delete my BanniRide account"</em>.</li>
 <li>In the email, write the <strong>phone number</strong> registered on your account, and say whether it is the <strong>rider</strong> or <strong>driver</strong> account.</li>
 <li>We will contact you on that phone number to confirm it is you, then delete the account. We aim to finish within 30 days and will confirm when it is done.</li>
 </ol></div>

@@ -170,7 +170,7 @@ app.get('/admin', (req, res) => {
 <html lang="en">
 <head>
 <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>UrbanRide Admin V77 - Call Rider Fixed</title>
+<title>BanniRide Admin V77 - Call Rider Fixed</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -889,7 +889,7 @@ app.get('/admin-v95-old', (req, res) => {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>UrbanRide Admin V95 - In Sync with App 10 Docs</title>
+<title>BanniRide Admin V95 - In Sync with App 10 Docs</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial; background: #f0f2f5; }
@@ -923,7 +923,7 @@ tr:hover { background: #f8f9fa; }
 </head>
 <body>
 <div class="header">
-  <h1>🚕 UrbanRide Admin V95 - 10 Docs In Sync</h1>
+  <h1>🚕 BanniRide Admin V95 - 10 Docs In Sync</h1>
   <div class="tabs">
     <button class="tab active" onclick="showTab('map')">🗺️ Live Map</button>
     <button class="tab" onclick="showTab('drivers')">👨‍✈️ Drivers DB</button>
@@ -1227,7 +1227,7 @@ app.get('/admin-10docs', (req, res) => {
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>UrbanRide Admin V95 - In Sync with App 10 Docs</title>
+<title>BanniRide Admin V95 - In Sync with App 10 Docs</title>
 <style>
 * { box-sizing: border-box; margin: 0; padding: 0; }
 body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial; background: #f0f2f5; }
@@ -1261,7 +1261,7 @@ tr:hover { background: #f8f9fa; }
 </head>
 <body>
 <div class="header">
-  <h1>🚕 UrbanRide Admin V95 - 10 Docs In Sync</h1>
+  <h1>🚕 BanniRide Admin V95 - 10 Docs In Sync</h1>
   <div class="tabs">
     <button class="tab active" onclick="showTab('map')">🗺️ Live Map</button>
     <button class="tab" onclick="showTab('drivers')">👨‍✈️ Drivers DB</button>
@@ -1558,7 +1558,7 @@ loadDocs();
 });
 
 app.get('/health', (req,res) => { res.json({ status:'LIVE', version:'V97-FIX-RAZORPAY-AMOUNT+DRIVER-ME', supabase: !!supabase, timestamp: new Date().toISOString() }); });
-app.get('/', (req,res) => res.json({ status:'UrbanRide Backend LIVE', version:'V97-FIX-RAZORPAY-AMOUNT+DRIVER-ME', admin:'/admin', login:'/driver/login' }));
+app.get('/', (req,res) => res.json({ status:'BanniRide Backend LIVE', version:'V97-FIX-RAZORPAY-AMOUNT+DRIVER-ME', admin:'/admin', login:'/driver/login' }));
 
 // ========== GOVT VERIFY V92 - OCR + EXPIRY + ADMIN MANUAL ==========
 let supabaseClient = null;
@@ -1793,6 +1793,7 @@ try { require('./admin_docs')(app, { supabase, getDriverIdFromToken }); } catch(
 try { require('./pin_reset')(app, { supabase, bcrypt, crypto }); } catch(e) { console.log('pin_reset not mounted:', e.message); }
 try { require('./account_delete')(app, { supabase, jwt, JWT_SECRET, crypto }); } catch(e) { console.log('account_delete not mounted:', e.message); }
 try { require('./support_chat')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('support_chat not mounted:', e.message); }
+try { require('./grievance')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('grievance not mounted:', e.message); }
 try { require('./ride_share')(app, { redis, rides, customerAcc, jwt, JWT_SECRET }); } catch(e) { console.log('ride_share not mounted:', e.message); }
 try { require('./privacy_page')(app); } catch(e) { console.log('privacy_page not mounted:', e.message); }
 

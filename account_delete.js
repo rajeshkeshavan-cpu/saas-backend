@@ -26,6 +26,11 @@ module.exports = function mountAccountDelete(app, { supabase, jwt, JWT_SECRET, c
     try { await supabase.from('pin_resets').delete().eq('role', role).eq('phone', phone); } catch (e) {}
   }
 
+  // finished complaints are kept as a record, without the person's name and phone; open ones stay as they are until resolved
+  async function dropGrievanceNames(role, id) {
+    try { await supabase.from('grievances').update({ user_name: 'Deleted user', user_phone: null }).eq('role', role).eq('user_id', String(id)).eq('status', 'RESOLVED'); } catch (e) {}
+  }
+
   app.delete('/customer/account', async (req, res) => {
     try {
       if (!supabase) return res.status(500).json({ error: 'Database not configured' });
@@ -36,6 +41,7 @@ module.exports = function mountAccountDelete(app, { supabase, jwt, JWT_SECRET, c
       if (!q.data) return res.status(404).json({ error: 'Account not found' });
       const how = await removeAccount('customers', 'customer_id', q.data.customer_id, q.data.phone);
       await dropResets('customer', q.data.phone);
+      await dropGrievanceNames('customer', q.data.customer_id);
       console.log(`ACCOUNT-DELETE customer ${q.data.customer_id} (${how})`);
       res.json({ success: true, result: how });
     } catch (e) { console.error('customer/account delete', e); res.status(500).json({ error: e.message }); }
@@ -59,6 +65,7 @@ module.exports = function mountAccountDelete(app, { supabase, jwt, JWT_SECRET, c
       } catch (e) { console.error('driver docs cleanup', e.message); }
       const how = await removeAccount('drivers', 'driver_id', id, q.data.phone);
       await dropResets('driver', q.data.phone);
+      await dropGrievanceNames('driver', id);
       try { if (global.onlineDrivers) delete global.onlineDrivers[id]; } catch (e) {}
       console.log(`ACCOUNT-DELETE driver ${id} (${how})`);
       res.json({ success: true, result: how });

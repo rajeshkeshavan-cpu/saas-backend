@@ -6,7 +6,7 @@ const TTL_SECONDS = 8 * 3600;          // a link stops working 8 hours after it 
 const LIVE = ['ACCEPTED', 'ARRIVED', 'STARTED'];
 
 const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="robots" content="noindex,nofollow"><title>UrbanRide - live trip</title>
+<meta name="robots" content="noindex,nofollow"><title>BanniRide - live trip</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,Segoe UI,Roboto,sans-serif;background:#030712;color:#fff}
@@ -17,7 +17,7 @@ const PAGE = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta n
 #end{display:none;padding:30px 16px;text-align:center;background:#fff;color:#111;font-size:18px}
 a.call{display:inline-block;margin-top:8px;padding:10px 14px;border-radius:8px;background:#c62828;color:#fff;text-decoration:none;font-weight:700}
 </style></head><body>
-<div id="top"><div id="who">UrbanRide live trip</div><div id="st">Loading...</div></div>
+<div id="top"><div id="who">BanniRide live trip</div><div id="st">Loading...</div></div>
 <div id="map"></div>
 <div id="info"><div class="row"><b>Driver:</b> <span id="dn">-</span></div><div class="row"><b>Vehicle:</b> <span id="vn">-</span></div>
 <div class="row"><b>From:</b> <span id="fa">-</span></div><div class="row"><b>To:</b> <span id="ta">-</span></div>
@@ -36,7 +36,7 @@ function tick(){
  fetch('/track/'+token+'/data',{cache:'no-store'}).then(function(r){return r.json();}).then(function(d){
   if(d.error){t('st',d.error);return;}
   if(d.ended){document.getElementById('end').style.display='block';document.getElementById('map').style.display='none';document.getElementById('info').style.display='none';t('st','Trip ended');return;}
-  t('who',d.by==='driver'?('Driver '+(d.name||d.driver_name||'')+' is on a trip'):((d.name?d.name:'Your contact')+' is on an UrbanRide'));
+  t('who',d.by==='driver'?('Driver '+(d.name||d.driver_name||'')+' is on a trip'):((d.name?d.name:'Your contact')+' is on a BanniRide'));
   t('st',LBL[d.status]||d.status);t('dn',d.driver_name);t('vn',d.vehicle_number);t('fa',d.from_address);t('ta',d.to_address);
   if(d.from&&!fromM){fromM=L.marker([d.from.lat,d.from.lng]).addTo(map).bindPopup('Pickup');}
   if(d.to&&!toM){toM=L.marker([d.to.lat,d.to.lng]).addTo(map).bindPopup('Drop');}
