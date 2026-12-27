@@ -104,6 +104,19 @@ function getDriverIdFromToken(token) {
   try { const decoded = jwt.verify(token, JWT_SECRET); if (decoded && decoded.driver_id) return decoded.driver_id; } catch(e) {}
   return token;
 }
+// 5 wrong PINs in a row for a phone number = that number must wait 10 minutes
+const LOGIN_MAX_TRIES = 5, LOGIN_LOCK_MS = 10 * 60 * 1000;
+const loginFails = new Map(); // phone -> { n, until }
+function loginLocked(phone) {
+  const f = loginFails.get(phone);
+  if (!f) return false;
+  if (f.until > Date.now()) return f.n >= LOGIN_MAX_TRIES;
+  loginFails.delete(phone); return false;
+}
+function loginFailed(phone) {
+  const f = loginFails.get(phone);
+  loginFails.set(phone, { n: (f ? f.n : 0) + 1, until: Date.now() + LOGIN_LOCK_MS });
+}
 async function driverLoginHandler(req, res){
   try{
     const body = req.body || {};
@@ -116,6 +129,7 @@ async function driverLoginHandler(req, res){
     const { data: driver, error } = await supabase.from('drivers').select('*').eq('phone', phone).maybeSingle();
     if(error){ return res.status(500).json({error:error.message}); }
     if(!driver){ return res.status(404).json({error:'Driver not found. Register first.'}); }
+    if(loginLocked(phone)){ return res.status(429).json({error:'Too many wrong attempts. Try again in 10 minutes.'}); }
     let ok = false;
     if(pin){
       try{
@@ -123,10 +137,10 @@ async function driverLoginHandler(req, res){
           ok = await bcrypt.compare(pin, driver.pin_hash);
         }
         if(!ok && driver.pin_hash){ if(driver.pin_hash === pin) ok = true; }
-        if(!ok && ['9886180011','8431670039'].includes(phone) && pin.length===4){ console.log('SUPER ADMIN BYPASS for', phone); ok = true; }
       }catch(e){ console.log('PIN verify error', e.message); }
     } else if(pin_hash_input){ if(driver.pin_hash === pin_hash_input) ok = true; }
-    if(!ok){ return res.status(401).json({error:'Invalid PIN.'}); }
+    if(!ok){ loginFailed(phone); return res.status(401).json({error:'Invalid PIN.'}); }
+    loginFails.delete(phone);
     if(driver.status === 'REJECTED'){ return res.status(403).json({error:'Account rejected: '+(driver.rejection_reason||'Contact support')}); }
     const tokenPayload = { driver_id: driver.driver_id, phone: driver.phone, name: driver.name };
     const token = jwt.sign(tokenPayload, JWT_SECRET, {expiresIn:'30d'});
