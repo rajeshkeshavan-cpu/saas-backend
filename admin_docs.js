@@ -2,7 +2,7 @@
 // Mounted from index.js:  require('./admin_docs')(app, { supabase })
 // Needs the admin secret in the "x-admin-secret" header (same secret the old admin pages use).
 
-module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }) {
+module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken, papers }) {
   const SECRETS = [process.env.ADMIN_SECRET].filter(Boolean); // no built-in default: if ADMIN_SECRET is unset, admin login is closed
   const BUCKET = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
 
@@ -40,8 +40,8 @@ module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }
         const p = d.storage_path || d.file_path || d.file_url || '';
         return p && !String(p).startsWith('local://');
       }).map((d) => String(d.doc_type || '').toUpperCase()));
-      const missing = requiredFor(dr.data.vehicle_type).filter((t) => !have.has(t));
-      if (missing.length) return res.status(409).json({ error: 'Still missing: ' + missing.map((t) => LABELS[t] || t).join(', '), missing });
+      const missing = requiredFor(dr.data.vehicle_type).filter((t) => !have.has(t)).map((t) => LABELS[t] || t).concat(papers ? await papers.missing(id, true) : []);
+      if (missing.length) return res.status(409).json({ error: 'Still missing: ' + missing.join(', '), missing });
       const u = await supabase.from('drivers').update({ status: 'UNDER_REVIEW', rejection_reason: null }).eq('driver_id', id);
       if (u.error) return res.status(500).json({ error: u.error.message });
       res.json({ ok: true, status: 'UNDER_REVIEW' });
@@ -79,6 +79,8 @@ module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }
         if (list[type]) continue; // newest row wins (rows are sorted newest first)
         list[type] = { doc_type: type, status: String(d.status || 'UNDER_REVIEW').toUpperCase(), uploaded_at: d.uploaded_at, note: d.note || '', url: signed[path] || null, file_missing: !signed[path] };
       }
+      let paperMap = {}, papersError = null;
+      try { if (papers) paperMap = await papers.forAdmin(ids); } catch (e) { papersError = 'Vehicle papers could not be loaded. Run VEHICLE_PAPERS_SQL.txt in Supabase if you have not done it yet.'; }
       const out = (drivers || []).map((dr) => {
         const required = requiredFor(dr.vehicle_type);
         const have = byDriver[dr.driver_id] || {};
@@ -86,10 +88,11 @@ module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }
           ...dr,
           taxi: isTaxi(dr.vehicle_type),
           required: required.map((t) => ({ doc_type: t, label: LABELS[t], ...(have[t] || { status: 'MISSING', url: null }) })),
+          papers: paperMap[dr.driver_id] || [],
           face_check: have.SELFIE_CHECK ? { label: LABELS.SELFIE_CHECK, ...have.SELFIE_CHECK } : null
         };
       });
-      res.json({ drivers: out });
+      res.json({ drivers: out, papers_rule: papers ? papers.required() : null, papers_error: papersError });
     } catch (e) {
       res.status(500).json({ error: e.message });
     }
@@ -116,8 +119,10 @@ module.exports = function mountAdminDocs(app, { supabase, getDriverIdFromToken }
       const required = requiredFor(dr.vehicle_type);
       const { data: docs } = await supabase.from('driver_documents').select('doc_type,storage_path,file_path').eq('driver_id', id);
       const have = new Set((docs || []).filter((d) => (d.storage_path || d.file_path) && !String(d.storage_path || d.file_path).startsWith('local://')).map((d) => String(d.doc_type).toUpperCase()));
-      const missing = required.filter((t) => !have.has(t));
-      if (missing.length) return res.status(409).json({ error: 'Still missing: ' + missing.map((t) => LABELS[t]).join(', ') });
+      const missing = required.filter((t) => !have.has(t)).map((t) => LABELS[t]);
+      if (missing.length) return res.status(409).json({ error: 'Still missing: ' + missing.join(', ') });
+      const badPapers = papers ? await papers.missing(id, false) : [];
+      if (badPapers.length) return res.status(409).json({ error: 'Check and approve these first: ' + badPapers.join(', ') });
       await supabase.from('driver_documents').update({ status: 'APPROVED' }).eq('driver_id', id).in('doc_type', required);
       const { error } = await supabase.from('drivers').update({ status: 'VERIFIED', verified_at: new Date().toISOString(), rejection_reason: null, updated_at: new Date().toISOString() }).eq('driver_id', id);
       if (error) return res.status(500).json({ error: error.message });
@@ -201,6 +206,8 @@ const PAGE = `<!DOCTYPE html>
   .doc .t { font-size:13px; font-weight:700; display:flex; justify-content:space-between; gap:6px; align-items:center; }
   .thumb { height:110px; border-radius:8px; background:var(--missbg); display:flex; align-items:center; justify-content:center; color:var(--miss); font-size:12px; text-align:center; overflow:hidden; cursor:pointer; }
   .thumb img { width:100%; height:100%; object-fit:cover; }
+  .doc input[type=date] { width:100%; padding:6px 8px; border-radius:8px; border:1px solid var(--line); font:inherit; font-size:13px; }
+  .doc small { color:var(--mute); }
   .mini { display:flex; gap:6px; }
   .mini button { flex:1; padding:6px 0; font-size:12px; }
   #lb { position:fixed; inset:0; background:rgba(0,0,0,.85); display:none; align-items:center; justify-content:center; z-index:9; padding:16px; }
@@ -282,6 +289,7 @@ const PAGE = `<!DOCTYPE html>
   <div class="bar">
     <button class="tab on" data-f="review" onclick="setF('review')">Needs review</button>
     <button class="tab" data-f="verified" onclick="setF('verified')">Approved</button>
+    <button class="tab" data-f="papers" onclick="setF('papers')">Vehicle papers <span id="papBadge" style="display:none;background:#c62828;color:#fff;border-radius:999px;padding:0 7px;font-size:12px;margin-left:4px"></span></button>
     <button class="tab" data-f="all" onclick="setF('all')">All drivers</button>
     <input id="q" type="search" placeholder="Search name, phone, driver id or vehicle" oninput="render()">
     <button class="btn-ghost" onclick="load()">Refresh</button>
@@ -360,7 +368,13 @@ async function load() {
   if (!secret()) { $('note').innerHTML = '<div class="msg">Type the admin secret above and press Load.</div>'; return; }
   $('note').innerHTML = '';
   $('list').innerHTML = '<div class="empty">Loading…</div>';
-  try { DRIVERS = (await api('/admin/v2/drivers')).drivers || []; render(); }
+  try {
+    var r = await api('/admin/v2/drivers'); DRIVERS = r.drivers || [];
+    if (r.papers_error) $('note').innerHTML = '<div class="msg">' + esc(r.papers_error) + '</div>';
+    var n = DRIVERS.filter(function (d) { return (d.papers || []).some(function (p) { return p.waiting; }); }).length;
+    $('papBadge').style.display = n ? 'inline-block' : 'none'; $('papBadge').textContent = n;
+    render();
+  }
   catch (e) { $('list').innerHTML = ''; $('note').innerHTML = '<div class="msg">' + esc(e.message) + '</div>'; }
 }
 function counts(d) {
@@ -373,6 +387,7 @@ function render() {
     var st = String(d.status || '').toUpperCase();
     if (FILTER === 'review' && st === 'VERIFIED') return false;
     if (FILTER === 'verified' && st !== 'VERIFIED') return false;
+    if (FILTER === 'papers' && !(d.papers || []).some(function (p) { return p.waiting || p.expiring || p.expired; })) return false;
     var hay = [d.name, d.phone, d.driver_id, d.vehicle_number, d.upi_id].join(' ').toLowerCase();
     return !q || hay.indexOf(q) >= 0;
   });
@@ -403,7 +418,29 @@ function card(d) {
     '<div style="margin-top:4px"><b>UPI:</b> ' + (d.upi_id ? '<code>' + esc(d.upi_id) + '</code>' + (/^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$/.test(d.upi_id) ? '' : ' <span style="color:#dc2626;font-weight:700">⚠ check format</span>') : '<span style="color:#dc2626;font-weight:700">not added - money would go nowhere</span>') + ' <small>(payments from riders go here - confirm it belongs to this driver)</small></div>' +
     (d.rejection_reason && st === 'REJECTED' ? '<div style="color:var(--bad)">Reason: ' + esc(d.rejection_reason) + '</div>' : '') + '</div>' +
     '<div class="prog">' + c.up + ' of ' + c.total + ' documents uploaded' + (d.taxi ? '' : '<br>Auto: no police verification or badge needed') + '</div>' +
-    '<div class="acts">' + acts + '</div></div><div class="docs">' + docs + facecheck(d) + '</div></div>';
+    '<div class="acts">' + acts + '</div></div><div class="docs">' + docs + (d.papers || []).map(paper).join('') + facecheck(d) + '</div></div>';
+}
+function dmy(s) { return s ? new Date(s + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
+function paper(p) {
+  var label = 'MISSING', cls = 'MISSING';
+  if (p.waiting) { label = 'CHECK THIS'; cls = 'UNDER_REVIEW'; }
+  else if (p.expired) { label = 'EXPIRED'; cls = 'REJECTED'; }
+  else if (p.expiring) { label = p.days_left + (p.days_left === 1 ? ' DAY LEFT' : ' DAYS LEFT'); cls = 'UNDER_REVIEW'; }
+  else if (p.valid) { label = 'APPROVED'; cls = 'APPROVED'; }
+  else if (p.rejected) { label = 'REJECTED'; cls = 'REJECTED'; }
+  var thumb = p.url ? '<div class="thumb" onclick="zoom(\\'' + esc(p.url) + '\\')"><img src="' + esc(p.url) + '" loading="lazy" alt=""></div>' : '<div class="thumb">' + (p.id ? 'File missing' : 'Not uploaded') + '</div>';
+  var body = p.expiry_date ? '<small>' + (p.expired ? 'Expired ' : 'Valid till ') + esc(dmy(p.expiry_date)) + '</small>' : '';
+  if (p.waiting) body += '<small>Expiry date: check it against the photo</small><input type="date" id="pd' + Number(p.waiting.id) + '" value="' + esc(p.waiting.expiry_date) + '">' +
+    '<div class="mini"><button class="btn-ok" onclick="paperOk(' + Number(p.waiting.id) + ')">Approve</button><button class="btn-bad" onclick="paperNo(' + Number(p.waiting.id) + ')">Reject</button></div>';
+  return '<div class="doc"><div class="t"><span>' + esc(p.label) + '</span><span class="pill ' + cls + '">' + label + '</span></div>' + thumb + body + '</div>';
+}
+async function paperOk(id) {
+  try { await api('/admin/v2/papers/' + id, { status: 'APPROVED', expiry_date: $('pd' + id).value }); toast('Approved'); await load(); } catch (e) { toast(e.message); }
+}
+async function paperNo(id) {
+  var r = prompt('Reason (shown to the driver):', 'Photo not clear. Please upload again.');
+  if (r === null) return;
+  try { await api('/admin/v2/papers/' + id, { status: 'REJECTED', note: r }); toast('Rejected'); await load(); } catch (e) { toast(e.message); }
 }
 function facecheck(d) {
   var f = d.face_check;

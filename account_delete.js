@@ -6,7 +6,7 @@
 // The row is deleted. If the database refuses (linked records), the account is anonymised instead:
 // name/phone/PIN are wiped so the person can no longer log in and their phone number is free to sign up again.
 
-module.exports = function mountAccountDelete(app, { supabase, jwt, JWT_SECRET, crypto }) {
+module.exports = function mountAccountDelete(app, { supabase, jwt, JWT_SECRET, crypto, papers }) {
   const BUCKET = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
 
   function tokenOf(req) { return String((req.headers && req.headers.authorization) || '').replace(/^Bearer\s+/i, '').trim(); }
@@ -62,6 +62,7 @@ module.exports = function mountAccountDelete(app, { supabase, jwt, JWT_SECRET, c
         const paths = ((docs && docs.data) || []).map(x => x.storage_path).filter(Boolean);
         if (paths.length) await supabase.storage.from(BUCKET).remove(paths);
         await supabase.from('driver_documents').delete().eq('driver_id', id);
+        if (papers) await papers.removeAll(id);
       } catch (e) { console.error('driver docs cleanup', e.message); }
       const how = await removeAccount('drivers', 'driver_id', id, q.data.phone);
       await dropResets('driver', q.data.phone);

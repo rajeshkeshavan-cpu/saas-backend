@@ -39,11 +39,11 @@ redis.on('connect', () => console.log('✅ Redis connected'));
 redis.on('error', (err) => console.log('Redis error:', err.message));
 const supabase = (process.env.SUPABASE_URL && process.env.SUPABASE_SERVICE_KEY) ? createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_KEY, { auth: { persistSession: false } }) : null;
 global.supabase = supabase;
-// V98: make sure the document bucket exists, is public and accepts phone photos
+// make sure the document bucket exists, is PRIVATE (photos open only through short-lived links) and accepts phone photos
 async function ensureDocsBucket() {
   if (!supabase) return false;
   const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
-  const opts = { public: true, fileSizeLimit: 52428800, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'application/octet-stream'] };
+  const opts = { public: false, fileSizeLimit: 52428800, allowedMimeTypes: ['image/jpeg', 'image/png', 'image/webp', 'application/pdf', 'application/octet-stream'] };
   try {
     const { data } = await supabase.storage.getBucket(bucket);
     const r = data ? await supabase.storage.updateBucket(bucket, opts) : await supabase.storage.createBucket(bucket, opts);
@@ -52,6 +52,27 @@ async function ensureDocsBucket() {
   } catch (e) { console.log('ensureDocsBucket error', e.message); return false; }
 }
 ensureDocsBucket();
+// Turns a stored document (path, or an old public address) into a private link that works for one hour.
+async function docLink(stored) {
+  let p = String(stored || '');
+  const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
+  const m = p.match(/\/storage\/v1\/object\/(?:public|sign)\/[^\/]+\/([^?]+)/);
+  if (m) p = decodeURIComponent(m[1]);
+  if (!p || !supabase || p.startsWith('local') || p.startsWith('http')) return null;
+  try { const r = await supabase.storage.from(bucket).createSignedUrl(p, 3600); return (r.data && r.data.signedUrl) || null; } catch (e) { return null; }
+}
+// The logged-in driver's id, or null. Never trusts an id sent by the phone.
+function tokenDriverId(req) {
+  return getDriverIdFromToken(String((req.headers && req.headers.authorization) || '').replace(/^Bearer\s+/i, '').trim());
+}
+// Only the driver himself (or the admin) may use a /.../:id route
+const ownDriver = (param) => (req, res, next) => {
+  if (isAdminReq(req)) return next();
+  const id = tokenDriverId(req);
+  if (!id) return res.status(401).json({ error: 'Please log in again' });
+  if (id !== String(req.params[param])) return res.status(403).json({ error: 'Not allowed' });
+  next();
+};
 const rides = new Map();
 global.onlineDrivers = {};
 const multer = require('multer');
@@ -102,7 +123,7 @@ try { customerAcc = require('./customer_accounts'); customerAcc(app); console.lo
 function getDriverIdFromToken(token) {
   if (!token) return null;
   try { const decoded = jwt.verify(token, JWT_SECRET); if (decoded && decoded.driver_id) return decoded.driver_id; } catch(e) {}
-  return token;
+  return null; // a bare driver id or phone number is not a login
 }
 // 5 wrong PINs in a row for a phone number = that number must wait 10 minutes
 const LOGIN_MAX_TRIES = 5, LOGIN_LOCK_MS = 10 * 60 * 1000;
@@ -144,7 +165,8 @@ async function driverLoginHandler(req, res){
     if(driver.status === 'REJECTED'){ return res.status(403).json({error:'Account rejected: '+(driver.rejection_reason||'Contact support')}); }
     const tokenPayload = { driver_id: driver.driver_id, phone: driver.phone, name: driver.name };
     const token = jwt.sign(tokenPayload, JWT_SECRET, {expiresIn:'30d'});
-    res.json({ success:true, token: token, access_token: token, driver: driver, data: { token, driver }, message:'Login successful' });
+    const { pin_hash: _hidden, ...safeDriver } = driver; // never send the PIN hash to the phone
+    res.json({ success:true, token: token, access_token: token, driver: safeDriver, data: { token, driver: safeDriver }, message:'Login successful' });
   }catch(e){ console.error('Login error', e); res.status(500).json({error:e.message}); }
 }
 app.post('/driver/login', driverLoginHandler);
@@ -377,8 +399,7 @@ app.get('/admin/api/docs', async (req,res)=>{
     if(error) return res.status(500).json({error:error.message});
     const docs = await Promise.all((data||[]).map(async d=>{
       try{
-        const { data: urlData } = supabase.storage.from(process.env.DRIVER_DOCS_BUCKET || 'driver-docs').getPublicUrl(d.storage_path);
-        return {...d, url: urlData.publicUrl};
+        return {...d, url: (await docLink(d.storage_path)) || ''};
       }catch(e){ return {...d, url:''}; }
     }));
     res.json({docs});
@@ -408,12 +429,9 @@ app.post('/driver/docs/upload', (req, res) => {
       const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim();
       if (!rawAuth) return res.status(401).json({ error: 'No token' });
       const driverId = getDriverIdFromToken(rawAuth);
-      let driver = null;
-      const { data: d1 } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle();
-      driver = d1;
-      if (!driver) { const { data: d2 } = await supabase.from('drivers').select('*').eq('phone', driverId).maybeSingle(); driver = d2; }
-      if (!driver && rawAuth !== driverId) { const { data: d3 } = await supabase.from('drivers').select('*').eq('driver_id', rawAuth).maybeSingle(); driver = d3; }
-      if (!driver) return res.status(401).json({ error: 'Driver not found for ' + rawAuth });
+      if (!driverId) return res.status(401).json({ error: 'Please log in again' });
+      const { data: driver } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle();
+      if (!driver) return res.status(401).json({ error: 'Please log in again' });
       const type = (req.body.doc_type || '').toUpperCase();
       if (!ALL_DOCS.includes(type)) return res.status(400).json({ error: 'doc_type required' });
       let file = req.files && req.files.length>0 ? req.files[0] : null;
@@ -444,8 +462,7 @@ app.post('/driver/docs/upload', (req, res) => {
       }
       if (existing) { await supabase.from('driver_documents').update({ storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }).eq('driver_id', driver.driver_id).eq('doc_type', type); }
       else { await supabase.from('driver_documents').insert({ driver_id: driver.driver_id, doc_type: type, storage_path: fileName, status: 'UNDER_REVIEW', uploaded_at: new Date().toISOString() }); }
-      const { data: urlData } = supabase.storage.from(process.env.DRIVER_DOCS_BUCKET || 'driver-docs').getPublicUrl(fileName);
-      res.json({ ok: true, url: urlData.publicUrl, path: fileName });
+      res.json({ ok: true, url: await docLink(fileName), path: fileName });
     } catch(e){ console.error('[UPLOAD] error', e); res.status(500).json({ error: e.message }); }
   });
 });
@@ -453,10 +470,8 @@ app.get('/driver/docs/:type/url', async (req,res)=>{
   try{
     const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim();
     const type = (req.params.type || '').toUpperCase();
-    let driverId = null;
-    try { if (rawAuth) driverId = getDriverIdFromToken(rawAuth); } catch(_){}
-    if (!driverId) driverId = req.query.driver_id || req.query.driverId || req.headers['x-driver-id'] || null;
-    if (!driverId) return res.json({ ok: true, url: null, status: 'NOT_UPLOADED', doc_type: type });
+    const driverId = getDriverIdFromToken(rawAuth); // only your own documents
+    if (!driverId) return res.status(401).json({ ok: false, url: null, error: 'Please log in again' });
     let d = null;
     try {
       if (supabase) {
@@ -477,16 +492,7 @@ app.get('/driver/docs/:type/url', async (req,res)=>{
       }
     } catch(_){}
     if (!doc) return res.json({ ok: true, url: null, status: 'NOT_UPLOADED', doc_type: type, driver_id: d.driver_id });
-    const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
-    let publicUrl = doc.file_url || doc.file_path || doc.storage_path;
-    if (publicUrl && !publicUrl.startsWith('http')) {
-      try { 
-        if (supabase) {
-          const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(publicUrl);
-          publicUrl = urlData.publicUrl || publicUrl;
-        }
-      } catch(_){}
-    }
+    const publicUrl = await docLink(doc.storage_path || doc.file_path || doc.file_url);
     res.json({ ok: true, url: publicUrl, file_url: publicUrl, status: doc.status || 'APPROVED', doc_type: type, driver_id: d.driver_id });
   } catch(e){
     console.error("GET doc url error", e);
@@ -533,7 +539,7 @@ app.get('/driver/subscription', async (req, res) => {
     const _st = String((driver && driver.status) || '').toUpperCase();
     const _canBuy = _st === 'VERIFIED' || _st === 'UNDER_REVIEW';
     const _buyExtra = { vehicle_type: _vt, driver_status: _st, can_buy: _canBuy, buy_block_reason: _canBuy ? null : (_st === 'REJECTED' ? 'Your documents were rejected. Upload them again from the menu > Documents. You can buy a plan after you submit them.' : (_st === 'SUSPENDED' ? 'Your account is suspended. Please contact support.' : 'Submit your documents first (menu > Documents > Submit for verification). You can buy a plan after that.')) };
-    
+
     // V94 - Check driver_subscriptions table if exists, else trial logic
     // For DRV_7543F1 force blocked for testing if no record
     let sub = null;
@@ -573,17 +579,17 @@ app.post('/razorpay/create-order', async (req, res) => {
     const rawAuth = (req.headers.authorization || '').replace('Bearer ', '').trim();
     const driverId = getDriverIdFromToken(rawAuth);
     const { amount, currency, plan_id, notes } = req.body;
-    
+
     const keyId = process.env.RAZORPAY_KEY_ID;
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
-    
+
     const orderData = JSON.stringify({
       amount: amount, // in paise, e.g. 2500 for Rs 25
       currency: currency || 'INR',
       receipt: `receipt_${driverId}_${Date.now()}`,
       notes: notes || { driver_id: driverId, plan_id: plan_id }
     });
-    
+
     const options = {
       hostname: 'api.razorpay.com',
       port: 443,
@@ -595,7 +601,7 @@ app.post('/razorpay/create-order', async (req, res) => {
         'Authorization': 'Basic ' + Buffer.from(keyId + ':' + keySecret).toString('base64')
       }
     };
-    
+
     const razorpayReq = https.request(options, (razorpayRes) => {
       let data = '';
       razorpayRes.on('data', (chunk) => data += chunk);
@@ -614,15 +620,15 @@ app.post('/razorpay/create-order', async (req, res) => {
         }
       });
     });
-    
+
     razorpayReq.on('error', (e) => {
       console.error('Razorpay request error', e);
       return res.status(500).json({ ok: false, error: e.message });
     });
-    
+
     razorpayReq.write(orderData);
     razorpayReq.end();
-    
+
   } catch(e) {
     console.error('create-order error', e);
     res.status(500).json({ ok: false, error: e.message });
@@ -753,7 +759,7 @@ app.post('/admin/driver/:id/subscription', async (req, res) => {
       if (status !== undefined) payload.status = status;
       // Add updated_at if column exists
       payload.updated_at = new Date().toISOString();
-      
+
       const { data, error } = await supabase.from('driver_subscriptions').upsert(payload, { onConflict: 'driver_id' }).select().maybeSingle();
       if (error) throw error;
       return res.json({ ok: true, subscription: data });
@@ -773,14 +779,14 @@ app.post('/admin/driver/:id/subscription', async (req, res) => {
 
 
 // ===== V91 FACE VERIFICATION - START =====
-app.post('/drivers/:id/face-verify', upload.single('face_image'), async (req, res) => {
+app.post('/drivers/:id/face-verify', ownDriver('id'), upload.single('face_image'), async (req, res) => {
   try {
     const driverId = req.params.id;
     const file = req.file;
     console.log(`[FACE VERIFY] Driver ${driverId}, file: ${file ? file.originalname + ' ' + file.size : 'no file'}`);
 
     const { data: driver } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle();
-    
+
     const { data: docs } = await supabase.from('driver_documents').select('status, doc_type').eq('driver_id', driverId);
     let govtVerified = true;
     let approvedCount = 0;
@@ -800,9 +806,7 @@ app.post('/drivers/:id/face-verify', upload.single('face_image'), async (req, re
         upsert: true
       });
       if (!upErr) {
-        const { data: pub } = supabase.storage.from('driver-docs').getPublicUrl(fileName);
-        faceUrl = pub.publicUrl;
-        console.log('[FACE VERIFY] Uploaded to', faceUrl);
+        faceUrl = fileName; // stored as a path; links are made when needed
       } else {
         console.log('[FACE VERIFY] Upload error', upErr);
       }
@@ -833,7 +837,7 @@ app.post('/drivers/:id/face-verify', upload.single('face_image'), async (req, re
       match_score: matchScore,
       govt_verified: govtVerified,
       approved_docs: approvedCount,
-      face_image_url: faceUrl,
+      face_image_url: await docLink(faceUrl),
       message: `Face verified - Match ${matchScore}% - Govt ${govtVerified ? 'Verified' : 'Pending'}`,
       driver_id: driverId
     });
@@ -844,7 +848,7 @@ app.post('/drivers/:id/face-verify', upload.single('face_image'), async (req, re
   }
 });
 
-app.get('/drivers/:id/face-verify/status', async (req, res) => {
+app.get('/drivers/:id/face-verify/status', ownDriver('id'), async (req, res) => {
   try {
     const driverId = req.params.id;
     const { data: driver } = await supabase.from('drivers').select('last_face_verify, face_verified, face_image_url').eq('driver_id', driverId).maybeSingle();
@@ -857,7 +861,7 @@ app.get('/drivers/:id/face-verify/status', async (req, res) => {
       face_verified: driver.face_verified || false,
       days_since: daysSince,
       needs_verify: needsVerify,
-      face_image_url: driver.face_image_url
+      face_image_url: await docLink(driver.face_image_url)
     });
   } catch(e) {
     return res.json({ verified: false, error: e.message });
@@ -1066,7 +1070,7 @@ async function loadDocs() {
     const res = await fetch(backend + "/admin/api/docs");
     let data;
     try { data = await res.json(); } catch { data = { docs: [] }; }
-    
+
     // Also load via Supabase directly? For now use /admin/api/docs or fallback to pending
     if (!data.docs || data.docs.length === 0) {
       // Fallback to pending + drivers
@@ -1076,7 +1080,7 @@ async function loadDocs() {
       renderDocsGrouped();
       return;
     }
-    
+
     allDocs = data.docs || [];
     renderDocsGrouped();
   } catch(e) {
@@ -1094,13 +1098,13 @@ function renderDocsGrouped() {
     if (!grouped[driverId]) grouped[driverId] = {};
     grouped[driverId][doc.doc_type] = doc;
   });
-  
+
   const tbody = document.querySelector('#docsTable tbody');
   if (Object.keys(grouped).length === 0) {
     tbody.innerHTML = \`<tr><td colspan="15">No docs found - Upload from app V169. Driver 9886180012 has 10 docs.</td></tr>\`;
     return;
   }
-  
+
   tbody.innerHTML = Object.entries(grouped).map(([driverId, docs]) => {
     const getStatus = (type) => {
       const doc = docs[type];
@@ -1111,7 +1115,7 @@ function renderDocsGrouped() {
       const fullUrl = fileUrl.startsWith('http') ? fileUrl : \`https://svhmaxuxxsnsjlcixobn.supabase.co/storage/v1/object/public/driver-docs/\${fileUrl}\`;
       return \`<span class="badge \${cls}">\${status}</span><br><a href="\${fullUrl}" target="_blank" class="btn btn-view">View</a><br><span style="font-size:8px;">\${type}</span>\`;
     };
-    
+
     return \`
       <tr>
         <td><strong>\${driverId}</strong><br>\${docs[Object.keys(docs)[0]]?.drivers?.phone || ''}</td>
@@ -1404,7 +1408,7 @@ async function loadDocs() {
     const res = await fetch(backend + "/admin/api/docs");
     let data;
     try { data = await res.json(); } catch { data = { docs: [] }; }
-    
+
     // Also load via Supabase directly? For now use /admin/api/docs or fallback to pending
     if (!data.docs || data.docs.length === 0) {
       // Fallback to pending + drivers
@@ -1414,7 +1418,7 @@ async function loadDocs() {
       renderDocsGrouped();
       return;
     }
-    
+
     allDocs = data.docs || [];
     renderDocsGrouped();
   } catch(e) {
@@ -1432,13 +1436,13 @@ function renderDocsGrouped() {
     if (!grouped[driverId]) grouped[driverId] = {};
     grouped[driverId][doc.doc_type] = doc;
   });
-  
+
   const tbody = document.querySelector('#docsTable tbody');
   if (Object.keys(grouped).length === 0) {
     tbody.innerHTML = \`<tr><td colspan="15">No docs found - Upload from app V169. Driver 9886180012 has 10 docs.</td></tr>\`;
     return;
   }
-  
+
   tbody.innerHTML = Object.entries(grouped).map(([driverId, docs]) => {
     const getStatus = (type) => {
       const doc = docs[type];
@@ -1449,7 +1453,7 @@ function renderDocsGrouped() {
       const fullUrl = fileUrl.startsWith('http') ? fileUrl : \`https://svhmaxuxxsnsjlcixobn.supabase.co/storage/v1/object/public/driver-docs/\${fileUrl}\`;
       return \`<span class="badge \${cls}">\${status}</span><br><a href="\${fullUrl}" target="_blank" class="btn btn-view">View</a><br><span style="font-size:8px;">\${type}</span>\`;
     };
-    
+
     return \`
       <tr>
         <td><strong>\${driverId}</strong><br>\${docs[Object.keys(docs)[0]]?.drivers?.phone || ''}</td>
@@ -1588,7 +1592,6 @@ function isDLValidCheck(ex){ const e=parseDateSafe(ex); if(!e) return {valid:fal
 function isRCValidCheck(vn,rd){ const c1=(vn||'').replace(/\s/g,'').toUpperCase(); const c2=(rd.registrationNo||rd.vehicle_number||vn||'').replace(/\s/g,'').toUpperCase(); const m=c1===c2||c2.includes(c1)||c1.includes(c2); return {valid:m,reason:m?'Vehicle '+c1+' matched':'Mismatch '+c1+' vs '+c2}; }
 function isAadhaarValidCheck(a){ const c=(a||'').replace(/\s/g,''); if(!/^\d{12}$/.test(c)) return {valid:false,reason:'12 digits required'}; if(/^(.)\1{11}$/.test(c)) return {valid:false,reason:'All same digits'}; return {valid:true,reason:'12 digits valid'}; }
 function getMemDocs(id){ if(!mem.docs[id]) mem.docs[id]={}; return mem.docs[id]; }
-app.get('/drivers/:driverId/verification-status', async(req,res)=>{ try{ const {driverId}=req.params; let docs=[]; if(supabaseClient){ const {data}=await supabaseClient.from('driver_documents').select('*').eq('driver_id',driverId).in('doc_type',['DL','RC','AADHAAR']); if(data) docs=data; } else docs=Object.values(getMemDocs(driverId)); const dl=docs.find(d=>d.doc_type==='DL'); const rc=docs.find(d=>d.doc_type==='RC'); const ad=docs.find(d=>d.doc_type==='AADHAAR'); const gv=docs.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,driver_id:driverId,govt_verified:gv,docs:{DL:{status:dl?.status||'DOCS_PENDING',expiry:dl?.expiry_date,verified:dl?.status==='APPROVED'},RC:{status:rc?.status||'DOCS_PENDING',verified:rc?.status==='APPROVED'},AADHAAR:{status:ad?.status||'DOCS_PENDING',verified:ad?.status==='APPROVED'}},all_docs:docs,can_go_online:gv});
 app.get('/admin/driver/:driverId/docs', async (req, res) => {
   try {
     const { driverId } = req.params;
@@ -1596,17 +1599,18 @@ app.get('/admin/driver/:driverId/docs', async (req, res) => {
     const { data, error } = await supabase.from('driver_documents').select('*').eq('driver_id', driverId);
     if (error) throw error;
     const docsMap = {};
-    (data || []).forEach(d => { docsMap[d.doc_type] = d; });
+    for (const d of data || []) { d.file_url = await docLink(d.storage_path || d.file_path || d.file_url); docsMap[d.doc_type] = d; }
     return res.json({ ok: true, driver_id: driverId, docs: docsMap, driver_documents: data || [], count: data?.length || 0 });
   } catch (e) {
     console.error("Admin docs error", e);
     return res.json({ ok: true, driver_id: req.params.driverId, docs: {}, driver_documents: [], error: e.message });
   }
 });
+app.get('/drivers/:driverId/verification-status', ownDriver('driverId'), async(req,res)=>{ try{ const {driverId}=req.params; let docs=[]; if(supabaseClient){ const {data}=await supabaseClient.from('driver_documents').select('*').eq('driver_id',driverId).in('doc_type',['DL','RC','AADHAAR']); if(data) docs=data; } else docs=Object.values(getMemDocs(driverId)); const dl=docs.find(d=>d.doc_type==='DL'); const rc=docs.find(d=>d.doc_type==='RC'); const ad=docs.find(d=>d.doc_type==='AADHAAR'); const gv=docs.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,driver_id:driverId,govt_verified:gv,docs:{DL:{status:dl?.status||'DOCS_PENDING',expiry:dl?.expiry_date,verified:dl?.status==='APPROVED'},RC:{status:rc?.status||'DOCS_PENDING',verified:rc?.status==='APPROVED'},AADHAAR:{status:ad?.status||'DOCS_PENDING',verified:ad?.status==='APPROVED'}},all_docs:docs,can_go_online:gv});
  }catch(e){res.status(500).json({ok:false,error:e.message});} });
-app.post('/drivers/:driverId/verify/dl', async(req,res)=>{ try{ const {driverId}=req.params; const {dl_number,dob,expiry_date}=req.body; if(!dl_number||!expiry_date) return res.status(400).json({ok:false,error:'dl_number and expiry_date required'}); const ec=isDLValidCheck(expiry_date); const par={status:'MOCK_VALID',dl_number,valid:true,mock:true}; const fv=ec.valid&&par.valid; const doc={driver_id:driverId,doc_type:'DL',doc_number:dl_number,expiry_date:ec.expiry,status:fv?'APPROVED':'REJECTED',verification_data:{expiry_check:ec,parivahan:par,dob,verified_at:new Date().toISOString(),method:'OCR_EXPIRY_MOCK'},updated_at:new Date().toISOString()}; if(supabaseClient) await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); else getMemDocs(driverId)['DL']=doc; res.json({ok:true,valid:fv,dl_number,expiry_check:ec,parivahan:par,message:fv?'DL Verified':'DL Rejected: '+ec.reason}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
-app.post('/drivers/:driverId/verify/rc', async(req,res)=>{ try{ const {driverId}=req.params; const {rc_number,vehicle_number}=req.body; const vNo=rc_number||vehicle_number; if(!vNo) return res.status(400).json({ok:false,error:'rc_number required'}); const par={status:'MOCK_VALID',registrationNo:vNo.toUpperCase(),valid:true,mock:true}; const mc=isRCValidCheck(vNo,par); const fv=mc.valid&&par.valid; const doc={driver_id:driverId,doc_type:'RC',doc_number:vNo,status:fv?'APPROVED':'REJECTED',verification_data:{parivahan:par,match_check:mc,verified_at:new Date().toISOString(),method:'OCR_MOCK'},updated_at:new Date().toISOString()}; if(supabaseClient) await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); else getMemDocs(driverId)['RC']=doc; res.json({ok:true,valid:fv,rc_number:vNo,parivahan:par,match_check:mc,message:fv?'RC Verified':'RC Rejected: '+mc.reason}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
-app.post('/drivers/:driverId/verify/aadhaar', async(req,res)=>{ try{ const {driverId}=req.params; const {aadhaar_number}=req.body; if(!aadhaar_number) return res.status(400).json({ok:false,error:'aadhaar_number required'}); const ac=isAadhaarValidCheck(aadhaar_number); const um={status:'MOCK_VALID',aadhaar_number:aadhaar_number.replace(/\s/g,''),valid:ac.valid,mock:true}; const fv=ac.valid&&um.valid; const doc={driver_id:driverId,doc_type:'AADHAAR',doc_number:aadhaar_number.replace(/\s/g,''),status:fv?'APPROVED':'REJECTED',verification_data:{format_check:ac,uidai:um,verified_at:new Date().toISOString(),method:'FORMAT_CHECK_MOCK'},updated_at:new Date().toISOString()}; if(supabaseClient) await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); else getMemDocs(driverId)['AADHAAR']=doc; res.json({ok:true,valid:fv,aadhaar_number:aadhaar_number.replace(/\s/g,''),format_check:ac,uidai:um,message:fv?'Aadhaar Verified':'Aadhaar Rejected: '+ac.reason}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
+app.post('/drivers/:driverId/verify/dl', ownDriver('driverId'), async(req,res)=>{ try{ const {driverId}=req.params; const {dl_number,dob,expiry_date}=req.body; if(!dl_number||!expiry_date) return res.status(400).json({ok:false,error:'dl_number and expiry_date required'}); const ec=isDLValidCheck(expiry_date); const par={status:'MOCK_VALID',dl_number,valid:true,mock:true}; const fv=ec.valid&&par.valid; const doc={driver_id:driverId,doc_type:'DL',doc_number:dl_number,expiry_date:ec.expiry,status:fv?'APPROVED':'REJECTED',verification_data:{expiry_check:ec,parivahan:par,dob,verified_at:new Date().toISOString(),method:'OCR_EXPIRY_MOCK'},updated_at:new Date().toISOString()}; if(supabaseClient) await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); else getMemDocs(driverId)['DL']=doc; res.json({ok:true,valid:fv,dl_number,expiry_check:ec,parivahan:par,message:fv?'DL Verified':'DL Rejected: '+ec.reason}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
+app.post('/drivers/:driverId/verify/rc', ownDriver('driverId'), async(req,res)=>{ try{ const {driverId}=req.params; const {rc_number,vehicle_number}=req.body; const vNo=rc_number||vehicle_number; if(!vNo) return res.status(400).json({ok:false,error:'rc_number required'}); const par={status:'MOCK_VALID',registrationNo:vNo.toUpperCase(),valid:true,mock:true}; const mc=isRCValidCheck(vNo,par); const fv=mc.valid&&par.valid; const doc={driver_id:driverId,doc_type:'RC',doc_number:vNo,status:fv?'APPROVED':'REJECTED',verification_data:{parivahan:par,match_check:mc,verified_at:new Date().toISOString(),method:'OCR_MOCK'},updated_at:new Date().toISOString()}; if(supabaseClient) await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); else getMemDocs(driverId)['RC']=doc; res.json({ok:true,valid:fv,rc_number:vNo,parivahan:par,match_check:mc,message:fv?'RC Verified':'RC Rejected: '+mc.reason}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
+app.post('/drivers/:driverId/verify/aadhaar', ownDriver('driverId'), async(req,res)=>{ try{ const {driverId}=req.params; const {aadhaar_number}=req.body; if(!aadhaar_number) return res.status(400).json({ok:false,error:'aadhaar_number required'}); const ac=isAadhaarValidCheck(aadhaar_number); const um={status:'MOCK_VALID',aadhaar_number:aadhaar_number.replace(/\s/g,''),valid:ac.valid,mock:true}; const fv=ac.valid&&um.valid; const doc={driver_id:driverId,doc_type:'AADHAAR',doc_number:aadhaar_number.replace(/\s/g,''),status:fv?'APPROVED':'REJECTED',verification_data:{format_check:ac,uidai:um,verified_at:new Date().toISOString(),method:'FORMAT_CHECK_MOCK'},updated_at:new Date().toISOString()}; if(supabaseClient) await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); else getMemDocs(driverId)['AADHAAR']=doc; res.json({ok:true,valid:fv,aadhaar_number:aadhaar_number.replace(/\s/g,''),format_check:ac,uidai:um,message:fv?'Aadhaar Verified':'Aadhaar Rejected: '+ac.reason}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
 app.post('/admin/drivers/:driverId/verify-doc', async(req,res)=>{ try{ const {driverId}=req.params; const {doc_type,status,admin_note}=req.body; if(!doc_type||!status) return res.status(400).json({ok:false,error:'doc_type and status required'}); const doc={driver_id:driverId,doc_type:doc_type.toUpperCase(),status:status.toUpperCase(),verification_data:{manual_verify:true,admin_note:admin_note||'',verified_by:'ADMIN',verified_at:new Date().toISOString(),method:'MANUAL_ADMIN'},updated_at:new Date().toISOString()}; let all=[]; if(supabaseClient){ await supabaseClient.from('driver_documents').upsert(doc,{onConflict:'driver_id,doc_type'}); const {data}=await supabaseClient.from('driver_documents').select('doc_type,status').eq('driver_id',driverId).in('doc_type',['DL','RC','AADHAAR']); all=data||[]; } else { getMemDocs(driverId)[doc_type.toUpperCase()]=doc; all=Object.values(getMemDocs(driverId)); } const gv=all.filter(d=>d.status==='APPROVED').length>=3; res.json({ok:true,doc,govt_verified:gv,approved_count:all.filter(d=>d.status==='APPROVED').length,message:doc_type+' '+status+' by admin'}); }catch(e){res.status(500).json({ok:false,error:e.message});} });
 // ========== END GOVT VERIFY V92 ==========
 
@@ -1614,11 +1618,13 @@ app.post('/admin/drivers/:driverId/verify-doc', async(req,res)=>{ try{ const {dr
 
 
 
-app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
+const loginFirst = (req, res, next) => (tokenDriverId(req) ? next() : res.status(401).json({ ok: false, error: 'Please log in again' }));
+app.post('/driver/docs/upload-any', loginFirst, upload.single('file'), async (req, res) => {
   try {
     const file = req.file;
     const docType = (req.body.doc_type || req.body.docType || 'UNKNOWN').toUpperCase();
-    const driverId = req.body.driver_id || req.body.driverId || 'UNKNOWN';
+    const driverId = tokenDriverId(req); // the id in the form is ignored
+    if (!ALL_DOCS.includes(docType)) return res.status(400).json({ ok: false, error: 'Unknown document' });
     console.log("upload-any", driverId, docType, file ? file.size : 'no file');
     if (!file) return res.status(400).json({ ok: false, error: "No file" });
     const bucket = process.env.DRIVER_DOCS_BUCKET || 'driver-docs';
@@ -1639,8 +1645,7 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
           console.log("upload-any bucket error", upErr.message, "size", file.size, "type", file.mimetype);
           return res.status(500).json({ ok: false, error: 'Storage upload failed: ' + upErr.message });
         } else {
-          const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
-          publicUrl = urlData.publicUrl;
+          publicUrl = fileName;
           uploadOk = true;
         }
         // V98: write row with progressive column fallback; report failure honestly
@@ -1665,11 +1670,11 @@ app.post('/driver/docs/upload-any', upload.single('file'), async (req, res) => {
         publicUrl = `local://${fileName}`;
       }
     }
-    res.json({ ok: true, doc_type: docType, driver_id: driverId, url: publicUrl, file_url: publicUrl, status: 'UNDER_REVIEW', uploadOk });
+    res.json({ ok: true, doc_type: docType, driver_id: driverId, ...(await docLink(publicUrl).then((u) => ({ url: u, file_url: u }))), status: 'UNDER_REVIEW', uploadOk });
   } catch(e){ console.error("upload-any error", e); res.status(500).json({ ok: false, error: e.message }); }
 });
 
-app.post('/driver/:id/selfie', upload.single('file'), async (req, res) => {
+app.post('/driver/:id/selfie', ownDriver('id'), upload.single('file'), async (req, res) => {
   try {
     const driverId = req.params.id;
     const file = req.file || (req.files && req.files[0]);
@@ -1682,21 +1687,17 @@ app.post('/driver/:id/selfie', upload.single('file'), async (req, res) => {
       try {
         const { error: upErr } = await supabase.storage.from(bucket).upload(fileName, file.buffer, { contentType: 'image/jpeg', upsert: true });
         if (upErr) publicUrl = `local://${fileName}`;
-        else {
-          const { data: urlData } = supabase.storage.from(bucket).getPublicUrl(fileName);
-          publicUrl = urlData.publicUrl;
-        }
         await supabase.from('driver_documents').upsert({ driver_id: driverId, doc_type: 'SELFIE', file_path: fileName, storage_path: fileName, file_url: publicUrl, status: 'APPROVED', uploaded_at: new Date().toISOString(), updated_at: new Date().toISOString() }, { onConflict: 'driver_id,doc_type' });
       } catch(e){ publicUrl = `local://${fileName}`; }
     }
-    res.json({ ok: true, driver_id: driverId, doc_type: 'SELFIE', url: publicUrl, file_url: publicUrl, status: 'UNDER_REVIEW' });
+    res.json({ ok: true, driver_id: driverId, doc_type: 'SELFIE', ...(await docLink(publicUrl).then((u) => ({ url: u, file_url: u }))), status: 'UNDER_REVIEW' });
   } catch(e){ res.status(500).json({ ok: false, error: e.message }); }
 });
 
-app.post('/driver/docs/merge', async (req, res) => {
+app.post('/driver/docs/merge', loginFirst, async (req, res) => {
   try {
-    const { driver_id, driverId, doc_type, docType } = req.body;
-    const driverIdFinal = driver_id || driverId;
+    const { doc_type, docType } = req.body;
+    const driverIdFinal = tokenDriverId(req);
     const docTypeFinal = (doc_type || docType || 'UNKNOWN').toUpperCase();
     console.log("Merge", driverIdFinal, docTypeFinal);
     let hasFront = false, hasBack = false;
@@ -1729,19 +1730,19 @@ app.post('/driver/docs/merge', async (req, res) => {
 // V97 - Driver me endpoint for subscription check
 app.get('/driver/me', authenticate, async (req, res) => {
   try {
-    const driverId = req.user?.driver_id || getDriverIdFromToken(req.headers.authorization?.replace('Bearer ','').trim()) || req.query.driver_id;
-    if (!driverId) return res.status(400).json({ error: 'driver_id required' });
+    const driverId = tokenDriverId(req);
+    if (!driverId) return res.status(401).json({ error: 'Please log in again' });
     if (!supabase) return res.status(500).json({ error: 'No supabase' });
-    
+
     const { data: driver, error } = await supabase.from('drivers').select('*').eq('driver_id', driverId).maybeSingle();
     if (error) return res.status(500).json({ error: error.message });
     if (!driver) return res.status(404).json({ error: 'Driver not found' });
-    
+
     // Check subscription
     let subscription = null;
     let blocked = driver.blocked || false;
     let expiry = null;
-    
+
     try {
       const { data: sub } = await supabase.from('driver_subscriptions').select('*').eq('driver_id', driverId).order('created_at', { ascending: false }).limit(1).maybeSingle();
       if (sub) {
@@ -1754,16 +1755,18 @@ app.get('/driver/me', authenticate, async (req, res) => {
         }
       }
     } catch(e) { console.log('sub check error', e.message); }
-    
+
     // Super admins never blocked
     if (['DRV_E90F74','DRV_EAD55B'].includes(driverId)) blocked = false;
-    
-    res.json({ 
-      ok: true, 
+
+    const { pin_hash: _hidden, ...safeDriver } = driver;
+    res.json({
+      ok: true,
       success: true,
-      driver: { 
-        ...driver, 
-        blocked: blocked, 
+      compliance: papersMod ? await papersMod.check(driverId) : { ok: true, issues: [], warnings: [] },
+      driver: {
+        ...safeDriver,
+        blocked: blocked,
         subscription_expiry: expiry,
         expiry_date: expiry,
         subscription: subscription
@@ -1797,15 +1800,17 @@ app.get('/driver/subscription/status', authenticate, async (req, res) => {
 
 
 // ===== Fares and rides (drivers online, driver location, ride request/accept/complete, chat, ratings) =====
+let papersMod = null;
+try { papersMod = require('./vehicle_papers')(app, { supabase, jwt, JWT_SECRET, upload, isAdminReq, ensureBucket: ensureDocsBucket }); } catch(e) { console.log('vehicle_papers not mounted:', e.message); }
 let pricingMod = null;
 try { pricingMod = require('./pricing'); pricingMod(app, { redis, customerAcc, rides: () => Array.from(rides.values()) }); console.log('✅ pricing.js mounted'); } catch(e) { console.log('pricing.js not mounted:', e.message); }
-try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
+try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase, papers: papersMod }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
 
 try { require('./maps')(app, { customerAcc, jwt, JWT_SECRET }); } catch(e) { console.log('maps.js not mounted:', e.message); }
 
-try { require('./admin_docs')(app, { supabase, getDriverIdFromToken }); } catch(e) { console.log('admin_docs not mounted:', e.message); }
+try { require('./admin_docs')(app, { supabase, getDriverIdFromToken, papers: papersMod }); } catch(e) { console.log('admin_docs not mounted:', e.message); }
 try { require('./pin_reset')(app, { supabase, bcrypt, crypto }); } catch(e) { console.log('pin_reset not mounted:', e.message); }
-try { require('./account_delete')(app, { supabase, jwt, JWT_SECRET, crypto }); } catch(e) { console.log('account_delete not mounted:', e.message); }
+try { require('./account_delete')(app, { supabase, jwt, JWT_SECRET, crypto, papers: papersMod }); } catch(e) { console.log('account_delete not mounted:', e.message); }
 try { require('./support_chat')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('support_chat not mounted:', e.message); }
 try { require('./grievance')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('grievance not mounted:', e.message); }
 try { require('./ride_share')(app, { redis, rides, customerAcc, jwt, JWT_SECRET }); } catch(e) { console.log('ride_share not mounted:', e.message); }

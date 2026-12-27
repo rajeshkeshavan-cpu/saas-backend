@@ -12,7 +12,7 @@
 //   require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase });
 
 module.exports = function mountRides(app, ctx) {
-  const { io, redis, rides, customerAcc, pricing, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase } = ctx;
+  const { io, redis, rides, customerAcc, pricing, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase, papers } = ctx;
 
   const TENANT = 'TENANT_01';
   const RIDES_KEY = (t) => `tenant:${t || TENANT}:rides`;
@@ -183,8 +183,18 @@ module.exports = function mountRides(app, ctx) {
 
   // ---------------------------------------------------------------- driver location
   // Same switch you already use on Render: REQUIRE_VERIFIED_DRIVERS=true
-  const verifiedCache = new Map(); // driver_id -> { ok, at }
+  // Insurance / PUC / fitness: an expired paper stops new rides, but never cuts off a trip that is already running.
+  function onTrip(driverId) {
+    for (const r of rides.values()) if (r.driver_id === driverId && ['ACCEPTED', 'ARRIVED', 'STARTED'].includes(r.status)) return true;
+    return false;
+  }
   async function driverAllowed(driverId) {
+    if (!(await driverVerified(driverId))) return false;
+    if (!papers || onTrip(driverId)) return true;
+    return (await papers.check(driverId)).ok;
+  }
+  const verifiedCache = new Map(); // driver_id -> { ok, at }
+  async function driverVerified(driverId) {
     if (String(process.env.REQUIRE_VERIFIED_DRIVERS || '').toLowerCase() !== 'true' || !supabase) return true;
     const hit = verifiedCache.get(driverId);
     if (hit && Date.now() - hit.at < 60000) return hit.ok;
@@ -222,7 +232,7 @@ module.exports = function mountRides(app, ctx) {
     const lng = num(b.lng);
     if (!driver_id || !validLatLng(lat, lng)) return res.status(400).json({ error: 'Missing or invalid location' });
     { const a = await actorOf(req); if (!(a.role === 'admin' || (a.role === 'driver' && a.id === driver_id))) { console.log(`RIDE-AUTH ${ENFORCE() ? 'BLOCKED' : 'would block'} POST /driver/location role=${a.role || 'none'}`); if (ENFORCE()) return res.status(a.role ? 403 : 401).json({ error: 'Please log in again' }); } }
-    if (!(await driverAllowed(driver_id))) return res.status(403).json({ error: 'Driver not verified' });
+    if (!(await driverAllowed(driver_id))) return res.status(403).json({ error: 'Driver not verified, or a vehicle paper has expired' });
     await setDriverLocation(TENANT, driver_id, lat, lng);
     res.json({ success: true });
   });
