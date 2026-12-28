@@ -1,5 +1,5 @@
-// vehicle_papers.js - insurance, pollution (PUC) and fitness certificates, each with an expiry date.
-// Mounted from index.js. Needs one table - run VEHICLE_PAPERS_SQL.txt once in the Supabase SQL editor.
+// vehicle_papers.js - driving licence, permit, insurance, pollution (PUC) and fitness, each with an expiry date.
+// Mounted from index.js. Needs one table - run VEHICLE_PAPERS_SQL.txt, then LICENCE_PERMIT_SQL.txt, once in the Supabase SQL editor.
 //
 // VEHICLE_PAPERS_FROM on Render (example: 2027-02-01) is the date from which these papers are compulsory.
 //   Not set       -> drivers can upload them, nobody is blocked.
@@ -10,8 +10,9 @@
 //          POST /driver/vehicle-papers            multipart: file, doc_type, expiry_date (YYYY-MM-DD)
 // Admin:   POST /admin/v2/papers/:id              { status: APPROVED | REJECTED, expiry_date?, note? }
 
-const TYPES = ['INSURANCE', 'PUC', 'FITNESS'];
-const LABELS = { INSURANCE: 'Vehicle insurance', PUC: 'Pollution certificate (PUC)', FITNESS: 'Fitness certificate' };
+const TYPES = ['LICENCE', 'PERMIT', 'INSURANCE', 'PUC', 'FITNESS'];
+const LABELS = { LICENCE: 'Driving licence', PERMIT: 'Vehicle permit', INSURANCE: 'Vehicle insurance', PUC: 'Pollution certificate (PUC)', FITNESS: 'Fitness certificate' };
+const HINTS = { LICENCE: 'Photo of the side with the validity date. If it shows a Transport (TR) date, use that one.', PERMIT: 'Photo of the page with the "valid till" date.' };
 const WARN_DAYS = 15;
 
 module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, upload, isAdminReq, ensureBucket }) {
@@ -32,6 +33,7 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
 
   function dbError(res, e) {
     const m = String((e && e.message) || e || '');
+    if (/doc_type_check/i.test(m)) return res.status(503).json({ error: 'Licence and permit are not set up yet (run LICENCE_PERMIT_SQL.txt in Supabase).' });
     if (/vehicle_papers/i.test(m) && /(does not exist|schema cache|relation)/i.test(m)) {
       return res.status(503).json({ error: 'Vehicle papers are not set up yet (run VEHICLE_PAPERS_SQL.txt in Supabase).' });
     }
@@ -56,7 +58,7 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
       const left = good ? daysLeft(good.expiry_date) : null;
       const valid = !!good && left >= 0;
       return {
-        doc_type: type, label: LABELS[type], valid, expired: !!good && left < 0,
+        doc_type: type, label: LABELS[type], hint: HINTS[type] || null, valid, expired: !!good && left < 0,
         expiry_date: good ? good.expiry_date : null, days_left: left,
         expiring: valid && left <= WARN_DAYS,
         waiting: waiting ? { id: waiting.id, expiry_date: waiting.expiry_date, uploaded_at: waiting.uploaded_at } : null,

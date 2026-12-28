@@ -19,10 +19,10 @@ const VEHICLES = ['AUTO', 'TAXI', 'TAXI_10_15L', 'TAXI_ABOVE_15L'];
 // Source: Transport Dept notification + RTA Bengaluru
 const DEFAULTS = {
   rates: {
-    AUTO: { base_fare: 36, included_km: 2, per_km: 18, per_min: 0, min_fare: 36, gst_rate: 0.05, govt_note: "RTA July 2025: 36/2km+18/km" },
-    TAXI: { base_fare: 100, included_km: 4, per_km: 24, per_min: 0, min_fare: 100, gst_rate: 0.05, govt_note: "Govt Feb 2024: <=10L 100/4km+24/km" },
-    TAXI_10_15L: { base_fare: 115, included_km: 4, per_km: 28, per_min: 0, min_fare: 115, gst_rate: 0.05, govt_note: "Govt Feb 2024: 10-15L 115/4km+28/km" },
-    TAXI_ABOVE_15L: { base_fare: 130, included_km: 4, per_km: 32, per_min: 0, min_fare: 130, gst_rate: 0.05, govt_note: "Govt Feb 2024: >15L 130/4km+32/km" },
+    AUTO: { base_fare: 36, included_km: 2, per_km: 18, per_min: 0, min_fare: 36, gst_rate: 0, govt_note: "RTA July 2025: 36/2km+18/km" },
+    TAXI: { base_fare: 100, included_km: 4, per_km: 24, per_min: 0, min_fare: 100, gst_rate: 0, govt_note: "Govt Feb 2024: <=10L 100/4km+24/km" },
+    TAXI_10_15L: { base_fare: 115, included_km: 4, per_km: 28, per_min: 0, min_fare: 115, gst_rate: 0, govt_note: "Govt Feb 2024: 10-15L 115/4km+28/km" },
+    TAXI_ABOVE_15L: { base_fare: 130, included_km: 4, per_km: 32, per_min: 0, min_fare: 130, gst_rate: 0, govt_note: "Govt Feb 2024: >15L 130/4km+32/km" },
   },
   rounding_rupees: 1,
   surge: {
@@ -52,6 +52,13 @@ const num = (v, d, lo, hi) => {
   if (!isFinite(n)) return d;
   return Math.min(Math.max(n, lo), hi);
 };
+// GST ON RIDE FARES - the only place it is set. On Render: FARE_GST_PERCENT = 5 adds 5% to every fare.
+// Not set, empty or not a number = 0% (no GST). A rate saved earlier in the database is ignored.
+// This is not the GST on driver subscriptions.
+const fareGst = () => {
+  const s = String(process.env.FARE_GST_PERCENT || '').replace('%', '').trim();
+  return s ? num(s, 0, 0, 18) / 100 : 0;
+};
 const hhmm = (v, d) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(v)) ? String(v) : d);
 
 function sanitize(inp) {
@@ -66,7 +73,7 @@ function sanitize(inp) {
       per_km: num(r.per_km, d.per_km, 0, 500),
       per_min: num(r.per_min, d.per_min, 0, 50),
       min_fare: num(r.min_fare, d.min_fare, 0, 5000),
-      gst_rate: num(r.gst_rate, d.gst_rate, 0, 0.3),
+      gst_rate: fareGst(),
       govt_note: d.govt_note,
     };
   }
@@ -305,6 +312,7 @@ function adminOk(req) {
 }
 
 function mount(app, ctx) {
+  console.log('✅ GST on ride fares: ' + Math.round(fareGst() * 1000) / 10 + '%');
   appRef = app;
   const { redis, customerAcc } = ctx;
 

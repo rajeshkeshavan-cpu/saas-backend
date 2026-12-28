@@ -33,7 +33,7 @@ module.exports = function mountPrivacy(app) {
 <tr><td>Ride details: pickup, drop, fare, distance, time, status, ratings</td><td>Riders, drivers</td><td>To provide the trip, show your ride history and earnings, and resolve disputes.</td></tr>
 <tr><td>Chat messages between rider and driver</td><td>Riders, drivers</td><td>To let you communicate during a trip.</td></tr>
 <tr><td>Complaints you send us (type, what happened, ride details) and our replies</td><td>Riders, drivers</td><td>To look into your complaint, tell you the result and keep the records the transport authority may ask for.</td></tr>
-<tr><td>Identity and vehicle documents (for example driving licence, vehicle registration, ID proof, insurance, pollution and fitness certificates with their expiry dates) and photos including a selfie</td><td>Drivers</td><td>To verify drivers before they can accept rides, and to check from time to time that the person driving is the verified driver.</td></tr>
+<tr><td>Identity and vehicle documents (for example driving licence, permit, vehicle registration, ID proof, insurance, pollution and fitness certificates, with expiry dates) and photos including a selfie</td><td>Drivers</td><td>To verify drivers before they can accept rides, and to check from time to time that the person driving is the verified driver.</td></tr>
 <tr><td>Vehicle number</td><td>Drivers</td><td>To show riders which vehicle is coming.</td></tr>
 <tr><td>UPI ID</td><td>Drivers</td><td>So riders can pay the driver directly by UPI.</td></tr>
 <tr><td>Payment details for driver subscriptions</td><td>Drivers</td><td>Handled by our payment provider (Razorpay). We receive the payment status and reference, not your card or bank details.</td></tr>

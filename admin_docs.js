@@ -432,7 +432,7 @@ function paper(p) {
   var body = p.expiry_date ? '<small>' + (p.expired ? 'Expired ' : 'Valid till ') + esc(dmy(p.expiry_date)) + '</small>' : '';
   if (p.waiting) body += '<small>Expiry date: check it against the photo</small><input type="date" id="pd' + Number(p.waiting.id) + '" value="' + esc(p.waiting.expiry_date) + '">' +
     '<div class="mini"><button class="btn-ok" onclick="paperOk(' + Number(p.waiting.id) + ')">Approve</button><button class="btn-bad" onclick="paperNo(' + Number(p.waiting.id) + ')">Reject</button></div>';
-  return '<div class="doc"><div class="t"><span>' + esc(p.label) + '</span><span class="pill ' + cls + '">' + label + '</span></div>' + thumb + body + '</div>';
+  return '<div class="doc"><div class="t"><span>' + esc(p.label) + (p.doc_type === 'LICENCE' || p.doc_type === 'PERMIT' ? ' - expiry' : '') + '</span><span class="pill ' + cls + '">' + label + '</span></div>' + thumb + body + '</div>';
 }
 async function paperOk(id) {
   try { await api('/admin/v2/papers/' + id, { status: 'APPROVED', expiry_date: $('pd' + id).value }); toast('Approved'); await load(); } catch (e) { toast(e.message); }
