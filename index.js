@@ -1803,6 +1803,7 @@ app.get('/driver/subscription/status', authenticate, async (req, res) => {
 let papersMod = null;
 try { papersMod = require('./vehicle_papers')(app, { supabase, jwt, JWT_SECRET, upload, isAdminReq, ensureBucket: ensureDocsBucket }); } catch(e) { console.log('vehicle_papers not mounted:', e.message); }
 let pricingMod = null;
+try { require('./service_area')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('service_area not mounted:', e.message); }
 try { pricingMod = require('./pricing'); pricingMod(app, { redis, customerAcc, rides: () => Array.from(rides.values()) }); console.log('✅ pricing.js mounted'); } catch(e) { console.log('pricing.js not mounted:', e.message); }
 try { require('./rides_routes')(app, { io, redis, rides, customerAcc, pricing: pricingMod, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase, papers: papersMod }); } catch(e) { console.log('rides_routes not mounted:', e.message); }
 
@@ -1814,6 +1815,7 @@ try { require('./account_delete')(app, { supabase, jwt, JWT_SECRET, crypto, pape
 try { require('./support_chat')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('support_chat not mounted:', e.message); }
 try { require('./grievance')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('grievance not mounted:', e.message); }
 try { require('./ride_share')(app, { redis, rides, customerAcc, jwt, JWT_SECRET }); } catch(e) { console.log('ride_share not mounted:', e.message); }
+try { require('./legal')(app, { supabase, jwt, JWT_SECRET }); } catch(e) { console.log('legal not mounted:', e.message); }
 try { require('./privacy_page')(app); } catch(e) { console.log('privacy_page not mounted:', e.message); }
 
 const PORT = process.env.PORT || 3000;

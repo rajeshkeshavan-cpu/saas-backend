@@ -14,6 +14,9 @@
 module.exports = function mountRides(app, ctx) {
   const { io, redis, rides, customerAcc, pricing, crypto, jwt, JWT_SECRET, authenticate, getRazorpay, supabase, papers } = ctx;
 
+  const area = require('./service_area'); // Karnataka only
+  const inServiceArea = area.forDrivers(supabase);
+
   const TENANT = 'TENANT_01';
   const RIDES_KEY = (t) => `tenant:${t || TENANT}:rides`;
   const VEHICLES = ['AUTO', 'TAXI', 'TAXI_10_15L', 'TAXI_ABOVE_15L'];
@@ -233,6 +236,7 @@ module.exports = function mountRides(app, ctx) {
     if (!driver_id || !validLatLng(lat, lng)) return res.status(400).json({ error: 'Missing or invalid location' });
     { const a = await actorOf(req); if (!(a.role === 'admin' || (a.role === 'driver' && a.id === driver_id))) { console.log(`RIDE-AUTH ${ENFORCE() ? 'BLOCKED' : 'would block'} POST /driver/location role=${a.role || 'none'}`); if (ENFORCE()) return res.status(a.role ? 403 : 401).json({ error: 'Please log in again' }); } }
     if (!(await driverAllowed(driver_id))) return res.status(403).json({ error: 'Driver not verified, or a vehicle paper has expired' });
+    if (!onTrip(driver_id) && !(await inServiceArea(driver_id, lat, lng))) return res.status(403).json({ error: area.MSG.driver, code: 'OUT_OF_AREA' });
     await setDriverLocation(TENANT, driver_id, lat, lng);
     res.json({ success: true });
   });
@@ -325,6 +329,7 @@ module.exports = function mountRides(app, ctx) {
         if (!driver_id || !validLatLng(lat, lng)) return;
         if (!(actor.role === 'driver' && actor.id === driver_id)) { sockLog(socket, 'driver:location:update', 'claimed=' + driver_id); if (SOCK_ENFORCE()) return; }
         if (!(await driverAllowed(driver_id))) return;
+        if (!onTrip(driver_id) && !(await inServiceArea(driver_id, lat, lng))) return;
         await setDriverLocation((data && data.tenant_id) || TENANT, driver_id, lat, lng);
         if (SOCK_ENFORCE()) io.to('authed').emit('driver:location', { driver_id, lat, lng });
         else io.emit('driver:location', { driver_id, lat, lng });
@@ -473,6 +478,8 @@ module.exports = function mountRides(app, ctx) {
       if (!from || !to) return res.status(400).json({ error: 'Pickup and drop are required' });
       const vehicle = String(b.vehicle_type || 'TAXI').toUpperCase();
       if (!VEHICLES.includes(vehicle)) return res.status(400).json({ error: 'Unknown vehicle type' });
+      const outside = area.refuse({ from, to, stops: Array.isArray(b.stops) ? b.stops.map(normPoint).filter(Boolean) : [], phone: cust.phone, vehicle });
+      if (outside) return res.status(422).json({ error: outside, code: 'OUT_OF_AREA' });
 
       // nobody online at all for this vehicle: say so now instead of making the rider wait 3 minutes
       // (skipped for the first minute after a server restart, while drivers' locations are still coming back)

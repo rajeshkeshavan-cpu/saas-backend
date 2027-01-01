@@ -418,17 +418,20 @@ function card(d) {
     '<div style="margin-top:4px"><b>UPI:</b> ' + (d.upi_id ? '<code>' + esc(d.upi_id) + '</code>' + (/^[A-Za-z0-9._-]{2,256}@[A-Za-z][A-Za-z0-9.-]{1,63}$/.test(d.upi_id) ? '' : ' <span style="color:#dc2626;font-weight:700">⚠ check format</span>') : '<span style="color:#dc2626;font-weight:700">not added - money would go nowhere</span>') + ' <small>(payments from riders go here - confirm it belongs to this driver)</small></div>' +
     (d.rejection_reason && st === 'REJECTED' ? '<div style="color:var(--bad)">Reason: ' + esc(d.rejection_reason) + '</div>' : '') + '</div>' +
     '<div class="prog">' + c.up + ' of ' + c.total + ' documents uploaded' + (d.taxi ? '' : '<br>Auto: no police verification or badge needed') + '</div>' +
-    '<div class="acts">' + acts + '</div></div><div class="docs">' + docs + (d.papers || []).map(paper).join('') + facecheck(d) + '</div></div>';
+    '<div class="acts">' + acts + '</div></div><div class="docs">' + docs + (d.papers || []).map(function (p) { return paper(p, d); }).join('') + facecheck(d) + '</div></div>';
 }
 function dmy(s) { return s ? new Date(s + 'T00:00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''; }
-function paper(p) {
+function paper(p, d) {
+  // licence and permit: the driver gives only the date, so show the photos that are already in the documents
+  var same = { LICENCE: ['DL_FRONT', 'DL_BACK'], PERMIT: ['PERMIT'] }[p.doc_type];
+  var pics = same && !p.url ? d.required.filter(function (x) { return same.indexOf(x.doc_type) >= 0 && x.url; }) : [];
   var label = 'MISSING', cls = 'MISSING';
   if (p.waiting) { label = 'CHECK THIS'; cls = 'UNDER_REVIEW'; }
   else if (p.expired) { label = 'EXPIRED'; cls = 'REJECTED'; }
   else if (p.expiring) { label = p.days_left + (p.days_left === 1 ? ' DAY LEFT' : ' DAYS LEFT'); cls = 'UNDER_REVIEW'; }
   else if (p.valid) { label = 'APPROVED'; cls = 'APPROVED'; }
   else if (p.rejected) { label = 'REJECTED'; cls = 'REJECTED'; }
-  var thumb = p.url ? '<div class="thumb" onclick="zoom(\\'' + esc(p.url) + '\\')"><img src="' + esc(p.url) + '" loading="lazy" alt=""></div>' : '<div class="thumb">' + (p.id ? 'File missing' : 'Not uploaded') + '</div>';
+  var thumb = p.url ? '<div class="thumb" onclick="zoom(\\'' + esc(p.url) + '\\')"><img src="' + esc(p.url) + '" loading="lazy" alt=""></div>' : (p.id && pics.length ? '<div style="display:flex;gap:6px">' + pics.map(function (x) { return '<div class="thumb" style="flex:1" onclick="zoom(\\'' + esc(x.url) + '\\')"><img src="' + esc(x.url) + '" loading="lazy" alt=""></div>'; }).join('') + '</div>' : '<div class="thumb">' + (p.id ? 'File missing' : (same ? 'No expiry date yet' : 'Not uploaded')) + '</div>');
   var body = p.expiry_date ? '<small>' + (p.expired ? 'Expired ' : 'Valid till ') + esc(dmy(p.expiry_date)) + '</small>' : '';
   if (p.waiting) body += '<small>Expiry date: check it against the photo</small><input type="date" id="pd' + Number(p.waiting.id) + '" value="' + esc(p.waiting.expiry_date) + '">' +
     '<div class="mini"><button class="btn-ok" onclick="paperOk(' + Number(p.waiting.id) + ')">Approve</button><button class="btn-bad" onclick="paperNo(' + Number(p.waiting.id) + ')">Reject</button></div>';

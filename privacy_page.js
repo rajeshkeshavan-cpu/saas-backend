@@ -20,7 +20,7 @@ module.exports = function mountPrivacy(app) {
  li{margin-bottom:6px} table{border-collapse:collapse;width:100%;font-size:14px} td,th{border:1px solid #ddd;padding:8px;text-align:left;vertical-align:top} th{background:#f4f4f4}
 </style></head><body>
 <h1>Privacy Policy</h1>
-<p class="muted">BanniRide (customer app) and BanniRide Partner (driver app) &middot; Last updated: 27 December 2026</p>
+<p class="muted">BanniRide (customer app) and BanniRide Partner (driver app) &middot; Last updated: 1 January 2027</p>
 
 <p>BanniRide is operated by Rajesh Keshavan, Bangalore, Karnataka, India ("we", "us"). This policy explains what information the BanniRide customer app and the BanniRide Partner driver app collect, why, who we share it with, and the choices you have. By using the apps you agree to this policy.</p>
 
@@ -29,11 +29,12 @@ module.exports = function mountPrivacy(app) {
 <tr><th>Information</th><th>Who</th><th>Why</th></tr>
 <tr><td>Name and phone number</td><td>Riders, drivers</td><td>To create and log in to your account, to connect riders and drivers, and to let them call each other about a trip.</td></tr>
 <tr><td>PIN</td><td>Riders, drivers</td><td>To log you in. We store only a one-way encrypted (hashed) form, never the PIN itself.</td></tr>
-<tr><td>Precise location</td><td>Riders (while using the app), drivers (while online or on a trip)</td><td>To show nearby drivers, set pickup and drop points, route and track a trip, and calculate fares. Drivers' location is shared with the rider during a trip.</td></tr>
+<tr><td>Precise location</td><td>Riders (while using the app), drivers (while online or on a trip)</td><td>To show nearby drivers, set pickup and drop points, route and track a trip, calculate fares, and check that you are inside the area we serve (Karnataka). Drivers' location is shared with the rider during a trip.</td></tr>
 <tr><td>Ride details: pickup, drop, fare, distance, time, status, ratings</td><td>Riders, drivers</td><td>To provide the trip, show your ride history and earnings, and resolve disputes.</td></tr>
 <tr><td>Chat messages between rider and driver</td><td>Riders, drivers</td><td>To let you communicate during a trip.</td></tr>
 <tr><td>Complaints you send us (type, what happened, ride details) and our replies</td><td>Riders, drivers</td><td>To look into your complaint, tell you the result and keep the records the transport authority may ask for.</td></tr>
 <tr><td>Identity and vehicle documents (for example driving licence, permit, vehicle registration, ID proof, insurance, pollution and fitness certificates, with expiry dates) and photos including a selfie</td><td>Drivers</td><td>To verify drivers before they can accept rides, and to check from time to time that the person driving is the verified driver.</td></tr>
+<tr><td>That you accepted the Terms (account number, version, app version, date)</td><td>Riders, drivers</td><td>To have a record of the agreement.</td></tr>
 <tr><td>Vehicle number</td><td>Drivers</td><td>To show riders which vehicle is coming.</td></tr>
 <tr><td>UPI ID</td><td>Drivers</td><td>So riders can pay the driver directly by UPI.</td></tr>
 <tr><td>Payment details for driver subscriptions</td><td>Drivers</td><td>Handled by our payment provider (Razorpay). We receive the payment status and reference, not your card or bank details.</td></tr>
@@ -54,7 +55,7 @@ module.exports = function mountPrivacy(app) {
 <h2>3. Who we share it with</h2>
 <ul>
 <li><strong>The other person on your trip.</strong> A rider sees the driver's name, vehicle number, phone number, UPI ID and live location. A driver sees the rider's name, pickup and drop points and, after accepting, the rider's phone number.</li>
-<li><strong>Service providers</strong> that run the apps for us: Supabase (database and file storage), Render (server hosting), Upstash (temporary data cache), Razorpay (subscription payments), and map and routing services (such as Google Maps and OpenStreetMap-based routing). They process data only to provide their service to us.</li>
+<li><strong>Service providers</strong> that run the apps for us: Supabase (database and file storage), Render (server hosting), Upstash (temporary data cache), Razorpay (subscription payments), and map and routing services (such as Ola Maps, Google Maps and OpenStreetMap-based services). They process data only to provide their service to us.</li>
 <li><strong>Authorities</strong>, where the law requires it or to protect the safety of riders, drivers or others.</li>
 </ul>
 
@@ -75,6 +76,8 @@ module.exports = function mountPrivacy(app) {
 
 <h2>9. Changes to this policy</h2>
 <p>We may update this policy. The latest version, with its date, will always be on this page. If a change is significant, we will tell you in the app.</p>
+
+<p>See also the <a href="/terms">Terms &amp; Conditions</a> for riders and the <a href="/terms/driver">Driver Terms</a>.</p>
 
 <h2>10. Contact</h2>
 <p>Questions or requests about privacy: ${contact}.</p>
@@ -118,6 +121,7 @@ module.exports = function mountPrivacy(app) {
 <ul>
 <li><strong>Trip and payment records</strong> (date, route, fare, payment reference) may be kept for up to <strong>8 years</strong> for tax, accounting and legal reasons. After deletion they are kept without your name and phone number where the law allows.</li>
 <li><strong>Records needed to handle a safety complaint, fraud or a legal dispute</strong> may be kept until the matter is closed.</li>
+<li>The <strong>record that you accepted the Terms</strong> (account number, version and date, without your name or phone number) may be kept as proof of the agreement.</li>
 <li>Backups are overwritten within <strong>30 days</strong>.</li>
 </ul>
 <p>For more about the information we collect, see our <a href="/privacy-policy">Privacy Policy</a>.</p>

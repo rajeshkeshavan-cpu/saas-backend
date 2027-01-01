@@ -311,6 +311,8 @@ function adminOk(req) {
   return crypto.timingSafeEqual(kb, pb);
 }
 
+const area = require('./service_area');
+
 function mount(app, ctx) {
   console.log('✅ GST on ride fares: ' + Math.round(fareGst() * 1000) / 10 + '%');
   appRef = app;
@@ -325,6 +327,7 @@ function mount(app, ctx) {
       if (!validPoint(from) || !validPoint(to)) return res.status(400).json({ error: 'Pickup and drop locations are required' });
       const a = { lat: Number(from.lat), lng: Number(from.lng) };
       const b = { lat: Number(to.lat), lng: Number(to.lng) };
+      if (area.refuse({ from: a, to: b, phone: cust.phone, vehicle: 'TAXI' })) return res.status(422).json({ error: area.refuse({ from: a, to: b, phone: cust.phone, vehicle: 'TAXI' }), code: 'OUT_OF_AREA' });
       if (haversineKm(a, b) < 0.05) return res.status(400).json({ error: 'Pickup and drop are the same place' });
       if (haversineKm(a, b) > 150) return res.status(400).json({ error: 'This trip is too long for a city ride' });
 
@@ -333,6 +336,7 @@ function mount(app, ctx) {
       const surge = await computeSurge(a, cfg, ctx);
       const quotes = {};
       for (const vt of VEHICLES) {
+        if (area.refuse({ from: a, to: b, phone: cust.phone, vehicle: vt })) continue; // only when taxis may drop outside and autos may not
         const q = priceFor(vt, route, surge, cfg);
         const quote_id = 'Q_' + crypto.randomBytes(6).toString('hex');
         await redis.set(

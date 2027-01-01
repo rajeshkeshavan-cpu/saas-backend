@@ -8,11 +8,15 @@
 //
 // Driver:  GET  /driver/vehicle-papers
 //          POST /driver/vehicle-papers            multipart: file, doc_type, expiry_date (YYYY-MM-DD)
+//                                                 LICENCE and PERMIT: no file needed when their photos are already in Documents
 // Admin:   POST /admin/v2/papers/:id              { status: APPROVED | REJECTED, expiry_date?, note? }
 
 const TYPES = ['LICENCE', 'PERMIT', 'INSURANCE', 'PUC', 'FITNESS'];
 const LABELS = { LICENCE: 'Driving licence', PERMIT: 'Vehicle permit', INSURANCE: 'Vehicle insurance', PUC: 'Pollution certificate (PUC)', FITNESS: 'Fitness certificate' };
 const HINTS = { LICENCE: 'Photo of the side with the validity date. If it shows a Transport (TR) date, use that one.', PERMIT: 'Photo of the page with the "valid till" date.' };
+// These two are photographed once, in the Documents page. Only the expiry date is added to them here (no second photo).
+const IN_DOCS = { LICENCE: ['DL_FRONT', 'DL_BACK'], PERMIT: ['PERMIT'] };
+const isLink = (p) => String(p || '').startsWith('doc:'); // storage_path of a date-only row; there is no file of its own
 const WARN_DAYS = 15;
 
 module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, upload, isAdminReq, ensureBucket }) {
@@ -58,7 +62,7 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
       const left = good ? daysLeft(good.expiry_date) : null;
       const valid = !!good && left >= 0;
       return {
-        doc_type: type, label: LABELS[type], hint: HINTS[type] || null, valid, expired: !!good && left < 0,
+        doc_type: type, label: LABELS[type], hint: HINTS[type] || null, in_documents: !!IN_DOCS[type], valid, expired: !!good && left < 0,
         expiry_date: good ? good.expiry_date : null, days_left: left,
         expiring: valid && left <= WARN_DAYS,
         waiting: waiting ? { id: waiting.id, expiry_date: waiting.expiry_date, uploaded_at: waiting.uploaded_at } : null,
@@ -79,8 +83,8 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
     const issues = [], warnings = [], f = from(), must = enforced();
     for (const p of list) {
       if (!p.valid) {
-        const why = p.waiting ? 'is waiting for admin approval' : (p.expired ? 'expired on ' + nice(p.expiry_date) : (p.rejected ? 'was not accepted: ' + p.rejected : 'is not uploaded'));
-        if (must) issues.push(p.label + ' ' + why + (p.waiting ? '' : '. Open Menu > Documents > Vehicle papers.'));
+        const why = p.waiting ? 'is waiting for admin approval' : (p.expired ? 'expired on ' + nice(p.expiry_date) : (p.rejected ? 'was not accepted: ' + p.rejected : (IN_DOCS[p.doc_type] ? 'has no expiry date yet' : 'is not uploaded')));
+        if (must) issues.push(p.label + ' ' + why + (p.waiting ? '' : (p.in_documents ? '. Open Menu > Documents.' : '. Open Menu > Documents > Vehicle papers.')));
         else if (f && !p.waiting) warnings.push(p.label + ' ' + why + '. It is compulsory from ' + nice(f) + '.');
       } else if (p.expiring && !p.waiting) {
         warnings.push(p.label + (p.days_left === 0 ? ' expires today' : ' expires in ' + p.days_left + (p.days_left === 1 ? ' day' : ' days')) + '. Upload the new one now.');
@@ -102,7 +106,7 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
 
   async function sign(paths) {
     const out = {};
-    const list = [...new Set(paths.filter(Boolean))];
+    const list = [...new Set(paths.filter((p) => p && !isLink(p)))];
     if (!list.length) return out;
     const r = await supabase.storage.from(BUCKET).createSignedUrls(list, 3600);
     (r.data || []).forEach((x) => { if (x && x.signedUrl && !x.error) out[x.path] = x.signedUrl; });
@@ -131,31 +135,38 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
         const type = String((req.body || {}).doc_type || '').toUpperCase();
         const expiry = String((req.body || {}).expiry_date || '').trim();
         if (!TYPES.includes(type)) return res.status(400).json({ error: 'Unknown document' });
-        if (!req.file || !req.file.buffer || !req.file.buffer.length) return res.status(400).json({ error: 'Take or choose a photo first' });
+        const hasFile = !!(req.file && req.file.buffer && req.file.buffer.length);
+        if (!hasFile && !IN_DOCS[type]) return res.status(400).json({ error: 'Take or choose a photo first' });
         if (!okDate(expiry)) return res.status(400).json({ error: 'Choose the expiry date printed on the document' });
         if (expiry < today()) return res.status(400).json({ error: 'This document has already expired. Upload the renewed one.' });
-        const b = req.file.buffer;
+        const b = hasFile ? req.file.buffer : Buffer.alloc(0);
         const png = b[0] === 0x89 && b[1] === 0x50, jpg = b[0] === 0xff && b[1] === 0xd8, webp = b.slice(0, 4).toString() === 'RIFF' && b.slice(8, 12).toString() === 'WEBP';
-        if (!png && !jpg && !webp) return res.status(400).json({ error: 'Upload a photo (JPG or PNG)' });
+        if (hasFile && !png && !jpg && !webp) return res.status(400).json({ error: 'Upload a photo (JPG or PNG)' });
         const dr = await supabase.from('drivers').select('driver_id').eq('driver_id', id).maybeSingle();
         if (dr.error) throw dr.error;
         if (!dr.data) return res.status(401).json({ error: 'Please log in again.' });
 
-        const path = `${id}/${type}/${Date.now()}.${png ? 'png' : (webp ? 'webp' : 'jpg')}`;
+        if (!hasFile) {
+          const q = await supabase.from('driver_documents').select('doc_type,storage_path').eq('driver_id', id).in('doc_type', IN_DOCS[type]);
+          if (q.error) throw q.error;
+          const have = new Set((q.data || []).filter((d) => d.storage_path && !String(d.storage_path).startsWith('local://')).map((d) => d.doc_type));
+          if (IN_DOCS[type].some((t) => !have.has(t))) return res.status(400).json({ error: type === 'LICENCE' ? 'Take the front and back photos of your licence first.' : 'Take the photo of your permit first.' });
+        }
+        const path = !hasFile ? 'doc:' + type : `${id}/${type}/${Date.now()}.${png ? 'png' : (webp ? 'webp' : 'jpg')}`;
         const opt = { contentType: png ? 'image/png' : (webp ? 'image/webp' : 'image/jpeg'), upsert: false };
-        let up = await supabase.storage.from(BUCKET).upload(path, b, opt);
+        let up = hasFile ? await supabase.storage.from(BUCKET).upload(path, b, opt) : {};
         if (up.error) { await ensureBucket(); up = await supabase.storage.from(BUCKET).upload(path, b, opt); }
         if (up.error) return res.status(500).json({ error: 'The photo could not be saved. Please try again.' });
         const old = await supabase.from('vehicle_papers').select('id,storage_path').eq('driver_id', id).eq('doc_type', type).eq('status', 'UNDER_REVIEW');
         const ins = await supabase.from('vehicle_papers').insert({ driver_id: id, doc_type: type, storage_path: path, expiry_date: expiry, status: 'UNDER_REVIEW' });
-        if (ins.error) { try { await supabase.storage.from(BUCKET).remove([path]); } catch (e) {} throw ins.error; }
+        if (ins.error) { if (hasFile) try { await supabase.storage.from(BUCKET).remove([path]); } catch (e) {} throw ins.error; }
         // a newer upload replaces one that was still waiting; the approved paper stays valid until the new one is approved
         for (const o of old.data || []) {
           await supabase.from('vehicle_papers').delete().eq('id', o.id);
-          try { await supabase.storage.from(BUCKET).remove([o.storage_path]); } catch (e) {}
+          if (!isLink(o.storage_path)) try { await supabase.storage.from(BUCKET).remove([o.storage_path]); } catch (e) {}
         }
         cache.delete(id);
-        res.json({ ok: true, message: LABELS[type] + ' uploaded. The admin will check it.' });
+        res.json({ ok: true, message: LABELS[type] + (hasFile ? ' uploaded.' : ' expiry date saved.') + ' The admin will check it.' });
       } catch (e) { dbError(res, e); }
     });
   });
@@ -201,12 +212,12 @@ module.exports = function mountVehiclePapers(app, { supabase, jwt, JWT_SECRET, u
   // papers that are compulsory now and missing. "uploaded" also accepts one that is waiting for approval.
   async function missing(driverId, uploadedIsEnough) {
     if (!enforced()) return [];
-    return summarise(await rowsFor([driverId])).filter((p) => !p.valid && !(uploadedIsEnough && p.waiting)).map((p) => p.label);
+    return summarise(await rowsFor([driverId])).filter((p) => !p.valid && !(uploadedIsEnough && p.waiting)).map((p) => p.label + (p.in_documents ? ' expiry date' : ''));
   }
 
   async function removeAll(driverId) {
     const r = await supabase.from('vehicle_papers').select('storage_path').eq('driver_id', driverId);
-    const paths = ((r && r.data) || []).map((x) => x.storage_path).filter(Boolean);
+    const paths = ((r && r.data) || []).map((x) => x.storage_path).filter((p) => p && !isLink(p));
     if (paths.length) await supabase.storage.from(BUCKET).remove(paths);
     await supabase.from('vehicle_papers').delete().eq('driver_id', driverId);
     cache.delete(driverId);
